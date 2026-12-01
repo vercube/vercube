@@ -12,12 +12,15 @@ import {
 } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  BadRequestError,
+  BaseMiddleware,
   Compression,
   Controller,
   createApp,
   Get,
   Head,
   HttpServer,
+  Middleware,
   SetHeader,
   Sse,
   Status,
@@ -80,8 +83,31 @@ function decode(encoding: string | null, body: Uint8Array): string {
   }
 }
 
+class PassMiddleware extends BaseMiddleware {
+  // sets a header, so the answer is built from the intermediate response
+  public override onRequest(_request: Request, response: Response): void {
+    response.headers.set('x-piped', 'yes');
+  }
+}
+
 @Controller('/c')
 class CompressionController {
+  @Get('/piped')
+  @Middleware(PassMiddleware)
+  public piped(): { text: string } {
+    return { text: LARGE };
+  }
+
+  @Get('/rejected')
+  public rejected(): never {
+    throw new BadRequestError(LARGE);
+  }
+
+  @Get('/crashed')
+  public crashed(): never {
+    throw new Error(LARGE);
+  }
+
   @Get('/large')
   public large(): { text: string } {
     return { text: LARGE };
@@ -927,6 +953,55 @@ describe('response compression', () => {
       expect(failed.headers.get('content-encoding')).toBeNull();
     });
 
+    // One per place the framework serializes a response. Each of them has a
+    // length only because its text was remembered: a streamed body has none.
+    it.each([
+      ['a route with static actions', '/c/etag', 200],
+      ['a route with a middleware', '/c/piped', 200],
+      ['an HttpError', '/c/rejected', 400],
+    ])('is the answer of %s', async (_name, path, status) => {
+      const response = await app.fetch(request(path));
+
+      expect(response.status).toBe(status);
+      expect(response.headers.get('content-encoding')).toBe('gzip');
+      expect(Number(response.headers.get('content-length'))).toBeGreaterThan(0);
+      expect(await read(response)).toContain(LARGE.slice(0, 60));
+    });
+
+    it('is the answer of an unexpected error, which carries its message in development', async () => {
+      const target = await createApp({
+        cfg: {
+          requestLogging: false,
+          logLevel: 'silent' as never,
+          dev: true,
+          compression: true,
+          server: { static: { dirs: [] } },
+        },
+        configFile: false,
+        setup: (instance) => instance.container.bind(CompressionController),
+      });
+      const response = await target.fetch(request('/c/crashed'));
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get('content-encoding')).toBe('gzip');
+      expect(Number(response.headers.get('content-length'))).toBeGreaterThan(0);
+      expect(await read(response)).toContain(LARGE.slice(0, 60));
+    });
+
+    it('is sent empty when it is empty, even at a threshold of zero', async () => {
+      const target = (await ResponseCompressor.create({ threshold: 0 }))!;
+      const { response } = serialized('');
+
+      expect(target.compress(request('/'), response)).toBe(response);
+    });
+
+    it('keeps the rule for streams when it is labelled an event stream', async () => {
+      const { response } = serialized(`data: ${LARGE}\n\n`, { 'content-type': 'text/event-stream' });
+      const sent = await compressor.compress(request('/'), response);
+
+      expect(sent.headers.get('content-encoding')).toBeNull();
+    });
+
     it('answers with an error response when the compression fails', async () => {
       const target = await createCompressionApp(true);
       const broken = target.container.get(HttpServer) as unknown as { fCompressor: { wholeCompressor: () => unknown } };
@@ -941,8 +1016,10 @@ describe('response compression', () => {
 
     it('falls back to the stream on a runtime without the one-call function', async () => {
       const target = (await ResponseCompressor.create(true))!;
+      const internals = target as unknown as { fZlib: Record<string, unknown> };
 
-      vi.spyOn(target as unknown as { wholeCompressor: () => undefined }, 'wholeCompressor').mockReturnValue(undefined);
+      // what a runtime with the streams but without `zlib.gzip()` looks like
+      internals.fZlib = new Proxy(internals.fZlib, { get: (zlib, key) => (key === 'gzip' ? undefined : Reflect.get(zlib, key)) });
 
       const text = JSON.stringify({ text: LARGE });
       const compressed = await target.compress(request('/'), serialized(text).response);

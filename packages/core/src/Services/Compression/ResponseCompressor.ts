@@ -47,8 +47,9 @@ const NEGOTIATION_CACHE_SIZE = 128;
 
 /**
  * A body the framework serialized itself is compressed in one call while its
- * text is no longer than this many characters. Past it the body goes through
- * the streaming encoder, which never holds the whole compressed body.
+ * text is no longer than this many characters, which is up to three times as
+ * many bytes. Past it the body goes through the streaming encoder, which never
+ * holds the whole compressed body.
  */
 const WHOLE_BODY_LIMIT = 1024 * 1024;
 
@@ -125,10 +126,14 @@ export class ResponseCompressor {
 
     const compressor = new ResponseCompressor(zlib, setting === true ? {} : setting);
 
+    if (compressor.fEncodings.length === 0) {
+      return null;
+    }
+
     // from here on the framework remembers the text of the responses it serializes
     trackResponseBodies();
 
-    return compressor.fEncodings.length > 0 ? compressor : null;
+    return compressor;
   }
 
   /** Whether static files are served from their precompressed siblings. */
@@ -206,9 +211,11 @@ export class ResponseCompressor {
     // through a stream.
     const text = knownBody(response);
 
-    if (text !== undefined) {
-      // UTF-8 takes at least one byte per UTF-16 unit and at most three
-      if (text.length * 3 < this.fThreshold) {
+    // An event stream keeps the rule for streams below, whatever it was built from.
+    if (text !== undefined && !(headers.get('content-type') ?? '').startsWith('text/event-stream')) {
+      // An empty body is sent empty, and UTF-8 takes at least one byte per
+      // UTF-16 unit and at most three.
+      if (text.length === 0 || text.length * 3 < this.fThreshold) {
         return withVary(response);
       }
 
@@ -524,18 +531,12 @@ export class ResponseCompressor {
   }
 
   /**
-   * Creates the streaming encoder of an encoding, with the flush that emits
-   * everything written so far without ending the stream.
-   *
-   * @param {Encoding} encoding - The encoding
-   * @returns {[Encoder, number]} The encoder and its flush kind
-   */
-  /**
    * How to compress a whole body in one call, off the main thread. Measured
    * against the streaming encoder and against the synchronous call on bodies
-   * from 3 kB to 140 kB, it answered more requests than both at every size: one
-   * trip to the thread pool instead of a stream with a flush per chunk, and
-   * unlike the synchronous call it does not hold the event loop while it works.
+   * from 3 kB to 140 kB, it answered more requests than both at every size: no
+   * stream to set up and no flush per chunk, and unlike the synchronous call
+   * it does not hold the event loop while it works. A call that has started
+   * runs to its end, also when the client is gone by then.
    *
    * @param {Encoding} encoding - The encoding
    * @returns {((bytes: Uint8Array) => Promise<Uint8Array>) | undefined} The function, or nothing on a runtime without it
@@ -595,6 +596,13 @@ export class ResponseCompressor {
     return new FastResponse(body as BodyInit, { status: response.status, statusText: response.statusText, headers });
   }
 
+  /**
+   * Creates the streaming encoder of an encoding, with the flush that emits
+   * everything written so far without ending the stream.
+   *
+   * @param {Encoding} encoding - The encoding
+   * @returns {[Encoder, number]} The encoder and its flush kind
+   */
   private createEncoder(encoding: Encoding): [Encoder, number] {
     const zlib = this.fZlib;
     const constants = zlib.constants;
