@@ -118,7 +118,7 @@ describe('HttpError', () => {
       expect(first).toContain('throwing');
     });
 
-    // holds before and after: the fields are what an error is answered with
+    // its fields are what an error is answered with
     it('should not have the stack among its fields', () => {
       expect(Object.keys(new NotFoundError('Order not found'))).toEqual(['status', 'name', 'message']);
     });

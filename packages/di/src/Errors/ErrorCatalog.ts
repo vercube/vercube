@@ -180,13 +180,16 @@ export function defineErrorCatalog<
         // own stack, or sets its message after `super()`, would leave a bare
         // "Error" there, and that line is what a log shows.
         if (Object.isExtensible(error)) {
-          error.stack = `${error.name}: ${error.message}`;
+          // Set, not assigned: a class whose `stack` cannot be written, by a
+          // read-only property or a getter without a setter, keeps what it has
+          // instead of failing the error that was being built.
+          Reflect.set(error, 'stack', `${error.name}: ${error.message}`);
 
           // JavaScriptCore gives an error created without frames no `stack` of
-          // its own, so the assignment adds it as an enumerable field, which is
-          // what an error is answered and logged with. Only then is it
-          // redefined: doing it to every error would cost V8 its fast properties.
-          // A class that pinned its own `stack` keeps it as it is.
+          // its own, so setting it adds an enumerable field, which is what an
+          // error is answered and logged with. Only then is it redefined: doing
+          // it to every error would cost V8 its fast properties. A class that
+          // made its own `stack` impossible to redefine keeps its attributes.
           const own = Object.getOwnPropertyDescriptor(error, 'stack');
 
           if (own?.enumerable === true && own.configurable === true) {
