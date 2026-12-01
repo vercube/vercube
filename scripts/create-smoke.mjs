@@ -88,7 +88,8 @@ if (readdirSync(tarballs).length === 0) {
 
 const packages = Object.fromEntries(
   readdirSync(tarballs)
-    .filter((file) => file.startsWith('vercube-') && file.endsWith('.tgz'))
+    // `vercube-<name>-<version>.tgz` is `@vercube/<name>`; `vercube-<version>.tgz` is the umbrella package, not one of them
+    .filter((file) => file.startsWith('vercube-') && !/^vercube-\d/.test(file) && file.endsWith('.tgz'))
     .map((file) => [`@vercube/${file.replace(/^vercube-(.*)-\d+\.\d+\.\d+.*\.tgz$/, '$1')}`, `file:${join(tarballs, file)}`]),
 );
 
