@@ -48,9 +48,10 @@ export interface VercubePluginConfig {
    * The typed route map for `@vercube/client`, written in dev whenever the
    * routes change and after `vite build`.
    *
-   * On by default when the project depends on `@vercube/client`. `false`
-   * turns it off; an object turns it on and sets where it is written
-   * (relative to `rootDir`, default `.vercube/routes.d.ts`).
+   * On by default when the project depends on `@vercube/client`, or on
+   * `vercube`, which brings it. `false` turns it off; an object turns it on
+   * and sets where it is written (relative to `rootDir`, default
+   * `.vercube/routes.d.ts`).
    */
   typegen?: TypegenSetting;
 
@@ -61,7 +62,7 @@ export interface VercubePluginConfig {
   runner?: string;
 
   /**
-   * Package patterns merged after the built-in `@vercube/*` defaults. In dev they
+   * Package patterns merged after the built-in `@vercube/*` and `vercube` defaults. In dev they
    * are passed to `resolve.noExternal`; in production they are bundled into the
    * server output so class-reference DI tokens are not duplicated at runtime.
    *
@@ -88,6 +89,12 @@ export interface VercubePluginContext {
   setupFile?: string;
   /** Absolute path of the generated server entry module loaded by the worker. */
   serverEntry: string;
+  /**
+   * The specifier the generated server entry imports core by: `@vercube/core`,
+   * or `vercube/core` in a project that installs the framework as `vercube`.
+   * `@vercube/core` when not set.
+   */
+  coreModule?: string;
   /** Whether the plugin is running in dev (serve) mode. */
   dev: boolean;
   /** Whether the project has a frontend (`index.html`) the built server should serve. */

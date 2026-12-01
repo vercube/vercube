@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { scanSource } from '@vercube/scan';
+import { frameworkModuleNames, scanSource } from '@vercube/scan';
 import { isAbsolute, resolve } from 'pathe';
 import { writeServerEntry } from './entry';
 import type { VercubePluginConfig, VercubePluginContext } from './types';
@@ -44,6 +44,7 @@ export async function setupContext(ctx: VercubePluginContext, options: { root: s
   ctx.root = ctx.pluginConfig.rootDir ? resolveFrom(options.root, ctx.pluginConfig.rootDir) : options.root;
   ctx.dev = options.dev;
   ctx.serverEntry = serverEntryPath(ctx.root);
+  ctx.coreModule = frameworkModuleNames(ctx.root)('@vercube/core');
   // A project with an `index.html` has a frontend Vite serves in dev; the built
   // server then serves it from `CLIENT_OUT_DIR` in production.
   ctx.hasClient = existsSync(resolve(ctx.root, 'index.html'));

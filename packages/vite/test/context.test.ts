@@ -55,6 +55,32 @@ describe('setupContext', () => {
     expect(readFileSync(ctx.serverEntry, 'utf8')).toContain('app.container.bind(HelloController);');
   });
 
+  it('imports core as @vercube/core in the entry of a project that depends on it', async () => {
+    writeFileSync(
+      join(baseDir, 'package.json'),
+      JSON.stringify({ dependencies: { '@vercube/core': '1.6.0', vercube: '1.6.0' } }),
+    );
+
+    const ctx = createContext({});
+    await setupContext(ctx, { root: baseDir, dev: true });
+
+    expect(ctx.coreModule).toBe('@vercube/core');
+    expect(readFileSync(ctx.serverEntry, 'utf8')).toContain(`import { createApp } from '@vercube/core';`);
+  });
+
+  it('imports core as vercube/core in the entry of a project that only depends on vercube', async () => {
+    // Under pnpm such a project has no node_modules/@vercube/core: the scoped
+    // import in the entry did not resolve, in dev and in the built server.
+    writeFileSync(join(baseDir, 'package.json'), JSON.stringify({ dependencies: { vercube: '1.6.0' } }));
+
+    const ctx = createContext({});
+    await setupContext(ctx, { root: baseDir, dev: true });
+
+    expect(ctx.coreModule).toBe('vercube/core');
+    expect(readFileSync(ctx.serverEntry, 'utf8')).toContain(`import { createApp } from 'vercube/core';`);
+    expect(readFileSync(ctx.serverEntry, 'utf8')).not.toContain('@vercube/core');
+  });
+
   it('resolves a custom rootDir and setup file relative to Vite root', async () => {
     const appRoot = join(baseDir, 'app');
     mkdirSync(appRoot, { recursive: true });

@@ -29,11 +29,23 @@ export const FRAMEWORK_RUNTIME_DEPS: (string | RegExp)[] = [
 ];
 
 /**
+ * The framework under its unscoped name: `vercube` and every `vercube/<module>`,
+ * and nothing that merely starts with those letters (`vercube-plugin-x`).
+ */
+export const UMBRELLA_PATTERN = /^vercube(?:\/|$)/;
+
+/**
  * Default `resolve.noExternal` / production bundle patterns. `@vercube/*` must stay in
  * a single module graph so class-reference DI tokens (e.g. `RequestContext`) are not
  * duplicated between the app, plugins, and framework.
+ *
+ * `vercube` re-exports the same packages, so it has to be in that graph too.
+ * Left external, the dev worker would load it with Node, and with it a second
+ * copy of core and di next to the one the generated entry got through Vite:
+ * the controllers would register in a container the application never reads
+ * ("Unresolved dependency for [MetadataResolver]").
  */
-export const DEFAULT_NO_EXTERNAL: (string | RegExp)[] = [/^@vercube\//, ...FRAMEWORK_RUNTIME_DEPS];
+export const DEFAULT_NO_EXTERNAL: (string | RegExp)[] = [/^@vercube\//, UMBRELLA_PATTERN, ...FRAMEWORK_RUNTIME_DEPS];
 
 /** Vercube packages that must resolve to a single module id (class-reference DI tokens). */
 export const VERCUBE_PACKAGES = [
@@ -52,20 +64,43 @@ export const VERCUBE_PACKAGES = [
  * Canonical entry paths for `@vercube/*` packages from the consuming app's root.
  * Prevents the production bundler from inlining duplicate copies when workspace
  * links and `node_modules` paths both appear in the graph.
+ *
+ * An app that installs the framework as `vercube` has the scoped packages as
+ * dependencies of that package, out of its own reach under a strict layout
+ * (pnpm). They are then resolved from where `vercube` is installed, which is
+ * the copy every `vercube/<module>` re-exports.
  */
 export function createVercubeResolveAliases(root: string): Record<string, string> {
   const require = createRequire(resolve(root, 'package.json'));
+  const umbrella = tryResolve(require, 'vercube/package.json');
+  const fromUmbrella = umbrella ? createRequire(umbrella) : undefined;
   const aliases: Record<string, string> = {};
 
   for (const name of VERCUBE_PACKAGES) {
-    try {
-      aliases[name] = require.resolve(name);
-    } catch {
-      // Optional in apps that do not depend on every package directly.
+    // Optional in apps that do not depend on every package directly.
+    const entry = tryResolve(require, name) ?? (fromUmbrella && tryResolve(fromUmbrella, name));
+
+    if (entry) {
+      aliases[name] = entry;
     }
   }
 
   return aliases;
+}
+
+/**
+ * Resolves a specifier, without throwing when it is not installed.
+ *
+ * @param require - Where to resolve from
+ * @param specifier - The package, or a file of it
+ * @returns The absolute path, `undefined` when it does not resolve
+ */
+function tryResolve(require: NodeJS.Require, specifier: string): string | undefined {
+  try {
+    return require.resolve(specifier);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
