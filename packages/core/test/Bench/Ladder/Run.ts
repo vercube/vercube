@@ -184,15 +184,14 @@ async function stopServer(server: Server): Promise<void> {
 }
 
 /**
- * Checks that a rung answers with the status and the encoding it is supposed
- * to, so a broken route is not reported as a fast one.
+ * Checks that a rung answers with the status, the encoding and the `Vary` it is
+ * supposed to, so a broken route is not reported as a fast one.
  *
  * @param {Server} server - The server to ask
  * @param {Rung} rung - The rung
- * @returns {Promise<void>} Resolves when the status matches
- * @throws {Error} When it does not
+ * @returns {Promise<string | undefined>} What is wrong with the answer, nothing when it is the expected one
  */
-async function assertRung(server: Server, rung: Rung): Promise<void> {
+async function checkRung(server: Server, rung: Rung): Promise<string | undefined> {
   const response = await fetch(`http://${HOST}:${server.port}${rung.path}`, {
     method: rung.method,
     // no keep-alive: a pooled connection the server closed while idle would fail the next check
@@ -205,15 +204,54 @@ async function assertRung(server: Server, rung: Rung): Promise<void> {
   await response.arrayBuffer();
 
   if (response.status !== rung.status) {
-    throw new Error(`${rung.id} on ${server.target.label}: expected ${rung.status}, got ${response.status}`);
+    return `expected ${rung.status}, got ${response.status}`;
   }
 
   const encoding = response.headers.get('content-encoding');
 
   if (rung.encoding !== undefined && encoding !== rung.encoding) {
-    throw new Error(
-      `${rung.id} on ${server.target.label}: expected the body encoded as ${rung.encoding}, got ${encoding ?? 'none'}`,
-    );
+    return `expected the body encoded as ${rung.encoding}, got ${encoding ?? 'none'}`;
+  }
+
+  const vary = (response.headers.get('vary') ?? '').toLowerCase();
+
+  if (rung.vary !== undefined && !vary.split(',').some((name) => name.trim() === rung.vary)) {
+    return `expected Vary to list ${rung.vary}, got "${vary}"`;
+  }
+
+  return undefined;
+}
+
+/**
+ * Checks every rung on every server before anything is measured. A target
+ * that cannot answer a rung, such as a build older than the feature the rung
+ * is about, would otherwise stop the run halfway and take the measurements
+ * made until then with it.
+ *
+ * @param {Server[]} servers - The running servers
+ * @param {Rung[]} rungs - The rungs about to be measured
+ * @returns {Promise<void>} Resolves when every rung is answered as expected
+ * @throws {Error} Naming the rungs that are not, and the `--rungs` value without them
+ */
+async function assertRungs(servers: Server[], rungs: readonly Rung[]): Promise<void> {
+  const problems: string[] = [];
+  const broken = new Set<string>();
+
+  for (const rung of rungs) {
+    for (const server of servers.filter((entry) => entry.variant === rung.variant)) {
+      const problem = await checkRung(server, rung);
+
+      if (problem !== undefined) {
+        problems.push(`${rung.id} on ${server.target.label}: ${problem}`);
+        broken.add(rung.id);
+      }
+    }
+  }
+
+  if (problems.length > 0) {
+    const rest = rungs.filter((rung) => !broken.has(rung.id)).map((rung) => rung.id);
+
+    throw new Error(`${problems.join('\n')}\n\nTo measure the others: --rungs ${rest.join(',')}`);
   }
 }
 
@@ -440,10 +478,11 @@ async function run(): Promise<void> {
       results.targets[target.label][runtime] = {};
     }
 
+    await assertRungs(servers, rungs);
+
     for (const rung of rungs) {
       const serving = servers.filter((server) => server.variant === rung.variant);
       for (const server of serving) {
-        await assertRung(server, rung);
         load(server, rung, 1, connections);
       }
 
