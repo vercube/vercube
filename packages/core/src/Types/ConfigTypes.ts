@@ -99,8 +99,20 @@ export namespace ConfigTypes {
      * The typed route map for `@vercube/client`, written by `vercube build`,
      * `vercube dev`, `vercube typegen` and the Vite plugin.
      *
-     * On by default when the project depends on `@vercube/client`. `false`
-     * turns it off; an object turns it on and sets where it is written.
+     * `false` turns it off. `true` or an object turns it on, in dev and after a
+     * build; an object also sets where it is written.
+     *
+     * The default, when the option is not set:
+     *
+     * - `vercube dev` and the Vite dev server: on for a project whose
+     *   `package.json` lists `@vercube/client` or `vercube`.
+     * - `vercube build` and `vite build`: on only for a project that lists
+     *   `@vercube/client` itself. Writing the map there runs the built
+     *   application once to read its routes, which executes its code
+     *   (top-level code, `setup`, `@Init` hooks). A project on `vercube` gets
+     *   its map in dev, with `vercube typegen`, or after a build with
+     *   `typegen: true`.
+     * - `vercube typegen`: always on, unless the option is `false`.
      */
     typegen?: boolean | TypegenOptions;
   }

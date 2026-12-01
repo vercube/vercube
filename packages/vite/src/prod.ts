@@ -65,9 +65,15 @@ export function builtEntry(ctx: VercubePluginContext, outDir: string | undefined
  * is run with introspection on, which stops it before it binds a port, even
  * when the build would not listen (a serverless target, `VERCUBE_LISTEN=0`). A
  * failure is reported but does not fail the build.
+ *
+ * Running the entry executes the application: its top-level code, `setup`,
+ * `@Init` hooks. So unless the `typegen` option is set, this only happens for
+ * a project that lists `@vercube/client` itself. A project that lists
+ * `vercube` has the client too, but did not ask for its code to run during a
+ * build; its route map is written in dev.
  */
-async function writeRouteTypes(ctx: VercubePluginContext, builder: ViteBuilder, entry: string): Promise<void> {
-  const outFile = resolveTypegenOutput(ctx.root, ctx.pluginConfig.typegen);
+export async function writeRouteTypes(ctx: VercubePluginContext, builder: ViteBuilder, entry: string): Promise<void> {
+  const outFile = resolveTypegenOutput(ctx.root, ctx.pluginConfig.typegen, 'build');
   if (!outFile) {
     return;
   }

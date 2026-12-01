@@ -462,22 +462,50 @@ export interface RouteTypesWrite {
 }
 
 /**
- * Where the route map should be written: wherever `setting` says when it is
- * set, otherwise only for projects that depend on `@vercube/client`, or on
- * `vercube`, which brings it, so nobody gets a file that imports a package
- * they do not have.
+ * What the route map is about to be written for. It decides whether the map
+ * is written when the `typegen` option is not set, see
+ * {@link resolveTypegenOutput}.
+ *
+ * - `dev`: a dev server, which runs the application anyway and reads the
+ *   routes from it.
+ * - `build`: after a build, where reading the routes means running the built
+ *   entry, and with it the code of the application.
+ * - `command`: asked for by name (`vercube typegen`).
+ */
+export type TypegenOccasion = 'dev' | 'build' | 'command';
+
+/**
+ * Where the route map should be written, or `null` when it should not be.
+ *
+ * The `typegen` option decides when it is set: `false` is off, `true` or an
+ * object is on, always. When it is not set, the default depends on what the
+ * map is written for:
+ *
+ * - `dev`: on for a project that lists `@vercube/client` or `vercube`. The
+ *   dev server runs the application either way, so the map comes for free,
+ *   and both packages bring the client the map is for.
+ * - `build`: on only for a project that lists `@vercube/client` itself.
+ *   Reading the routes of a build runs the built entry, which executes the
+ *   application: its top-level code, `setup`, `@Init` hooks, a queue consumer.
+ *   A project that installed the client asked for the route map. A project
+ *   that lists `vercube` got the client with everything else, and did not ask
+ *   for its code to run during a build.
+ * - `command`: on. `vercube typegen` is the request.
+ *
+ * Nobody gets a file that imports a package they do not have: without the
+ * client in reach, the default is off everywhere but under `command`.
  *
  * @param root - Project root
  * @param setting - The `typegen` option
- * @param force - Ignore whether the project depends on the client; `false` still wins
+ * @param occasion - What the map is written for
  * @returns Absolute path, or `null` when typegen is off
  */
-export function resolveTypegenOutput(root: string, setting: TypegenSetting, force = false): string | null {
+export function resolveTypegenOutput(root: string, setting: TypegenSetting, occasion: TypegenOccasion): string | null {
   if (setting === false) {
     return null;
   }
 
-  if (setting === undefined && !force && !dependsOnClient(root)) {
+  if (setting === undefined && occasion !== 'command' && !onByDefault(root, occasion)) {
     return null;
   }
 
@@ -638,11 +666,21 @@ export async function inspectEntry(
 }
 
 /**
+ * Whether typegen is on for a project that did not set the `typegen` option.
+ *
  * @param root - Project root
- * @returns True when its `package.json` lists `@vercube/client`, or `vercube`, which depends on it
+ * @param occasion - What the map is written for, `dev` or `build`
+ * @returns True when the route map is written by default
  */
-function dependsOnClient(root: string): boolean {
-  return dependsOn(root, '@vercube/client') || dependsOn(root, UMBRELLA_PACKAGE);
+function onByDefault(root: string, occasion: TypegenOccasion): boolean {
+  // the client under its own name: the project asked for it
+  if (dependsOn(root, '@vercube/client')) {
+    return true;
+  }
+
+  // `vercube` brings the client to every project. That is reason enough to
+  // write the map where the application runs anyway, not to run it for the map.
+  return occasion === 'dev' && dependsOn(root, UMBRELLA_PACKAGE);
 }
 
 /**

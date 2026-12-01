@@ -48,10 +48,19 @@ export interface VercubePluginConfig {
    * The typed route map for `@vercube/client`, written in dev whenever the
    * routes change and after `vite build`.
    *
-   * On by default when the project depends on `@vercube/client`, or on
-   * `vercube`, which brings it. `false` turns it off; an object turns it on
-   * and sets where it is written (relative to `rootDir`, default
-   * `.vercube/routes.d.ts`).
+   * `false` turns it off. `true` or an object turns it on, in dev and after a
+   * build; an object also sets where it is written (relative to `rootDir`,
+   * default `.vercube/routes.d.ts`).
+   *
+   * The default, when the option is not set:
+   *
+   * - In dev: on for a project whose `package.json` lists `@vercube/client`
+   *   or `vercube`.
+   * - After `vite build`: on only for a project that lists `@vercube/client`
+   *   itself. Writing the map there runs the built server once to read its
+   *   routes, which executes the application (top-level code, `setup`,
+   *   `@Init` hooks). A project on `vercube` gets its map in dev, or after a
+   *   build with `typegen: true`.
    */
   typegen?: TypegenSetting;
 

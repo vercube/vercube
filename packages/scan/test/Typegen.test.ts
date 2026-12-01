@@ -472,24 +472,61 @@ describe('the module names of the route map', () => {
 describe('resolveTypegenOutput', () => {
   const output = (): string => join(root, '.vercube/routes.d.ts');
 
-  it('is off by default in a project without the client', () => {
+  it('is off by default in a project without the client, in dev and at build', () => {
     write('package.json', JSON.stringify({ dependencies: { '@vercube/core': '1.6.0' } }));
 
-    expect(resolveTypegenOutput(root, undefined)).toBeNull();
-    expect(resolveTypegenOutput(root, undefined, true)).toBe(output());
+    expect(resolveTypegenOutput(root, undefined, 'dev')).toBeNull();
+    expect(resolveTypegenOutput(root, undefined, 'build')).toBeNull();
+    // asked for by name
+    expect(resolveTypegenOutput(root, undefined, 'command')).toBe(output());
   });
 
-  it('is on by default in a project that depends on @vercube/client', () => {
+  it('is on by default in a project that lists @vercube/client, in dev and at build', () => {
     write('package.json', JSON.stringify({ devDependencies: { '@vercube/client': '1.6.0' } }));
 
-    expect(resolveTypegenOutput(root, undefined)).toBe(output());
+    expect(resolveTypegenOutput(root, undefined, 'dev')).toBe(output());
+    expect(resolveTypegenOutput(root, undefined, 'build')).toBe(output());
   });
 
-  it('is on by default in a project that depends on vercube, which brings the client', () => {
-    write('package.json', JSON.stringify({ dependencies: { vercube: '1.6.0' } }));
+  describe('in a project that lists vercube, which brings the client', () => {
+    beforeEach(() => {
+      write('package.json', JSON.stringify({ dependencies: { vercube: '1.6.0' } }));
+    });
 
-    expect(resolveTypegenOutput(root, undefined)).toBe(output());
-    expect(resolveTypegenOutput(root, false)).toBeNull();
+    it('is on by default in dev, where the application runs anyway', () => {
+      expect(resolveTypegenOutput(root, undefined, 'dev')).toBe(output());
+    });
+
+    it('is off by default at build, where writing the map means running the application', () => {
+      // on, before: every project on vercube had its code executed by `vite build`
+      expect(resolveTypegenOutput(root, undefined, 'build')).toBeNull();
+    });
+
+    it('is on at build once the project asks for it: the option, the command, or the client itself', () => {
+      expect(resolveTypegenOutput(root, true, 'build')).toBe(output());
+      expect(resolveTypegenOutput(root, { output: 'web/api.d.ts' }, 'build')).toBe(join(root, 'web/api.d.ts'));
+      expect(resolveTypegenOutput(root, undefined, 'command')).toBe(output());
+
+      write('package.json', JSON.stringify({ dependencies: { vercube: '1.6.0', '@vercube/client': '1.6.0' } }));
+
+      expect(resolveTypegenOutput(root, undefined, 'build')).toBe(output());
+    });
+
+    it('is off everywhere with typegen: false', () => {
+      expect(resolveTypegenOutput(root, false, 'dev')).toBeNull();
+      expect(resolveTypegenOutput(root, false, 'build')).toBeNull();
+      expect(resolveTypegenOutput(root, false, 'command')).toBeNull();
+    });
+  });
+
+  it('goes by the package.json that brings the framework, for an application below a workspace root', () => {
+    write('package.json', JSON.stringify({ private: true, dependencies: { vercube: '1.6.0' } }));
+    write('apps/api/package.json', JSON.stringify({ name: 'api' }));
+
+    const app = join(root, 'apps/api');
+
+    expect(resolveTypegenOutput(app, undefined, 'dev')).toBe(join(app, '.vercube/routes.d.ts'));
+    expect(resolveTypegenOutput(app, undefined, 'build')).toBeNull();
   });
 });
 
