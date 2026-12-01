@@ -52,6 +52,10 @@ class ReportsController {
 }
 ```
 
+A subpath that talks to a broker or a store needs its client next to it, as with the scoped package: `vercube/queue/strategies/BullMQStrategy` needs `bullmq` and `ioredis`, `vercube/storage/drivers/S3Storage` needs `@aws-sdk/client-s3`.
+
+To extend the types of a module, augment the name you import it by: `declare module 'vercube/queue'`. With only `vercube` installed, `declare module '@vercube/queue'` does not resolve under pnpm.
+
 The rule is the same for every export: `@vercube/<module>` is `vercube/<module>`, and a subpath keeps its tail, so `@vercube/storage/drivers/S3Storage` is `vercube/storage/drivers/S3Storage`.
 
 ## 🧩 What it installs

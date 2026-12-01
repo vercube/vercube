@@ -510,6 +510,29 @@ try {
       wrong.join('\n'),
     );
 
+    // Per entry, not per package: a driver that starts needing a client, or a
+    // memory driver that picks one up by mistake, changes this list.
+    const expected = [
+      'vercube/queue/strategies/BullMQStrategy (bullmq)',
+      'vercube/queue/strategies/KafkaStrategy (kafkajs)',
+      'vercube/queue/strategies/RabbitMQStrategy (amqplib)',
+      'vercube/scheduler/cli (@vercube/cli)',
+      'vercube/scheduler/stores/PostgresStore (pg)',
+      'vercube/scheduler/stores/RedisStore (ioredis)',
+      'vercube/storage/drivers/RedisStorage (ioredis)',
+      'vercube/storage/drivers/S3Storage (@aws-sdk/client-s3)',
+      'vercube/ws/adapters/RedisAdapter (ioredis)',
+    ];
+    const found = needDriver.map((entry) => `${entry.specifier} (${missingPackage(loaded[entry.specifier])})`).toSorted();
+
+    const known = JSON.stringify(found) === JSON.stringify(expected);
+
+    check(
+      'the entries that need a package of their own are the known ones',
+      known,
+      known ? '' : `expected ${expected.join(', ')}\nfound ${found.join(', ')}`,
+    );
+
     if (needDriver.length > 0) {
       console.log(
         `      entries that need a package of their own: ${needDriver.map((entry) => `${entry.specifier} (${missingPackage(loaded[entry.specifier])})`).join(', ')}`,

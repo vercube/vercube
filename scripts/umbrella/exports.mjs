@@ -79,9 +79,9 @@ function runtimeTarget(source, target) {
  * not carry a default export, so the generator has to add it by name.
  *
  * Read from the text, so the manifest can be generated without running the
- * packages, and only at the start of a line: a bundler writes top-level
- * statements there, while code a module keeps in a template string is
- * indented. The parity test imports every entry and catches a wrong guess.
+ * packages, and only at the start of a line, where a bundler writes top-level
+ * statements. That is a guess: code a module keeps in a template string can
+ * start a line too. The parity test imports every entry and fails on a wrong one.
  *
  * @param code the built module
  */
@@ -134,9 +134,9 @@ export function collectExports(repo = REPO) {
     }
 
     // A package without an exports map would be left out without a word.
-    if (pkg.exports === null || typeof pkg.exports !== 'object' || Array.isArray(pkg.exports) || !('.' in pkg.exports)) {
+    if (pkg.exports === null || typeof pkg.exports !== 'object' || Array.isArray(pkg.exports)) {
       throw new TypeError(
-        `${pkg.name}: the umbrella generator needs an "exports" object with a "." entry. Add one, or add the package to EXCLUDED in ${import.meta.filename}`,
+        `${pkg.name}: the umbrella generator needs an "exports" object. Add one, or add the package to EXCLUDED in ${import.meta.filename}`,
       );
     }
 

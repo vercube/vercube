@@ -280,7 +280,7 @@ describe('the generator', () => {
       const missing = generate('--check');
 
       expect(missing.status).not.toBe(0);
-      expect(missing.output).toContain('@vercube/legacy: the umbrella generator needs an "exports" object with a "." entry');
+      expect(missing.output).toContain('@vercube/legacy: the umbrella generator needs an "exports" object');
 
       writeManifest('legacy', { name: '@vercube/legacy', exports: './dist/index.mjs' } as never);
 
