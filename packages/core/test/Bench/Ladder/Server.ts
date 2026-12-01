@@ -4,7 +4,7 @@
  *
  * Environment:
  * - `BENCH_CORE`: path of the `@vercube/core` build to measure (default: `packages/core/dist/index.mjs`)
- * - `BENCH_VARIANT`: `bare` or `default`
+ * - `BENCH_VARIANT`: `bare`, `default` or `compressed`
  * - `BENCH_PORT`: port to listen on
  */
 import { createRequire } from 'node:module';
@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 
 const here = import.meta.dirname;
 const corePath = resolve(process.env.BENCH_CORE ?? resolve(here, '../../../dist/index.mjs'));
-const variant = process.env.BENCH_VARIANT === 'default' ? 'default' : 'bare';
+const variant = ['default', 'compressed'].includes(process.env.BENCH_VARIANT ?? '') ? process.env.BENCH_VARIANT : 'bare';
 const port = Number(process.env.BENCH_PORT ?? 3200);
 
 const globals = globalThis as { Bun?: unknown; Deno?: unknown };

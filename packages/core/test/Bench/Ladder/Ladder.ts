@@ -20,10 +20,13 @@ interface SchemaBuilder {
 }
 
 /** Which configuration the application runs with. */
-export type LadderVariant = 'bare' | 'default';
+export type LadderVariant = 'bare' | 'default' | 'compressed';
 
 export interface LadderOptions {
-  /** `bare` is what `vercube/benchmarks` runs, `default` is what `createApp` gives a new project. */
+  /**
+   * `bare` is what `vercube/benchmarks` runs, `default` is what `createApp`
+   * gives a new project, `compressed` is `bare` with response compression on.
+   */
   variant: LadderVariant;
   runtime?: 'node' | 'bun' | 'deno';
   port?: number;
@@ -41,10 +44,37 @@ export interface Rung {
   body?: string;
   /** Expected response status. */
   status: number;
+  /**
+   * The body is a stream. Only the socket runner reads a body to its end, so
+   * the in-process bench leaves these out: a stream nobody reads stays open.
+   */
+  stream?: boolean;
 }
 
 const JSON_BODY = JSON.stringify({ name: 'ladder', age: 30 });
 const JSON_HEADERS = { 'content-type': 'application/json' };
+const COOKIE = 'session=0123456789abcdef0123456789abcdef; theme=dark; lang=pl';
+const ACCEPT_ENCODING = 'gzip, deflate, br, zstd';
+
+/** What a browser sends with a `fetch()` to an API: a request is rarely three headers long. */
+const BROWSER_HEADERS = {
+  'user-agent':
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  accept: 'application/json, text/plain, */*',
+  'accept-language': 'pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7',
+  'cache-control': 'no-cache',
+  pragma: 'no-cache',
+  referer: 'https://app.example.com/dashboard/orders?page=2',
+  origin: 'https://app.example.com',
+  'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
+  'sec-ch-ua-mobile': '?0',
+  'sec-ch-ua-platform': '"macOS"',
+  'sec-fetch-dest': 'empty',
+  'sec-fetch-mode': 'cors',
+  'sec-fetch-site': 'same-site',
+  cookie: COOKIE,
+  'x-request-id': '7f1c2b9e-4a35-4d0e-9a51-0c9d1f1f2a77',
+};
 
 /**
  * Builds a rung with the defaults most of them share.
@@ -97,7 +127,24 @@ export const RUNGS: readonly Rung[] = [
   }),
   rung('404', '404', '/nope', { status: 404 }),
   rung('405', '405', '/plain', { method: 'POST', status: 405 }),
+  rung('throw', 'handler throws NotFoundError', '/throw', { status: 404 }),
+  rung('mw-throw', 'middleware throws UnauthorizedError', '/auth', { status: 401 }),
+  post('body-invalid', '@Body + schema, invalid body', '/json-schema', { status: 400, body: JSON.stringify({ name: 1 }) }),
+  rung('headers', '@Headers, browser headers', '/headers', { headers: BROWSER_HEADERS }),
+  rung('cookie', '@Cookie', '/cookie', { headers: { cookie: COOKIE } }),
+  rung('stream', '@Stream, 10 NDJSON chunks', '/stream', { stream: true }),
+  rung('zip-small', 'plain, compression on, under the threshold', '/plain', {
+    variant: 'compressed',
+    headers: { 'accept-encoding': ACCEPT_ENCODING },
+  }),
+  rung('zip-gzip', '50 object JSON payload, gzip', '/list', { variant: 'compressed', headers: { 'accept-encoding': 'gzip' } }),
+  rung('zip-br', '50 object JSON payload, br', '/list', {
+    variant: 'compressed',
+    headers: { 'accept-encoding': ACCEPT_ENCODING },
+  }),
   rung('default-plain', 'plain, default config', '/plain', { variant: 'default' }),
+  rung('default-browser', 'plain, default config, browser headers', '/plain', { variant: 'default', headers: BROWSER_HEADERS }),
+  rung('default-throw', 'handler throws NotFoundError, default config', '/throw', { variant: 'default', status: 404 }),
   post('default-body', '@Body, default config', '/json', { variant: 'default' }),
   rung('default-404', '404, default config', '/nope', { variant: 'default', status: 404 }),
 ];
@@ -214,6 +261,30 @@ export async function createLadderApp(core: Core, z: SchemaBuilder, options: Lad
     echo,
   );
 
+  route(controller, 'throw', [Get('/throw')], [], () => {
+    throw new core.NotFoundError('Order not found');
+  });
+
+  // Newer than the oldest build the ladder is pointed at: a build without them
+  // still starts, and their rungs are left out with `--rungs`.
+  if (core.Headers !== undefined) {
+    route(controller, 'headers', [Get('/headers')], [core.Headers()], (headers: Record<string, string>) => ({
+      agent: headers['user-agent'],
+    }));
+  }
+
+  if (core.Cookie !== undefined) {
+    route(controller, 'cookie', [Get('/cookie')], [core.Cookie('session')], (session: string) => ({ session }));
+  }
+
+  if (core.Stream !== undefined) {
+    route(controller, 'stream', [Get('/stream'), core.Stream({ type: 'application/x-ndjson' })], [], function* () {
+      for (let id = 0; id < 10; id++) {
+        yield { id, name: `item ${id}` };
+      }
+    });
+  }
+
   Controller('/')(controller);
 
   const server = {
@@ -222,14 +293,13 @@ export async function createLadderApp(core: Core, z: SchemaBuilder, options: Lad
     port: options.port,
   };
 
-  const cfg =
-    options.variant === 'bare'
-      ? {
-          requestLogging: false,
-          requestContext: false,
-          server: { ...server, static: { dirs: [] } },
-        }
-      : { server };
+  const bare = { requestLogging: false, requestContext: false, server: { ...server, static: { dirs: [] } } };
+  const variants: Record<LadderVariant, object> = {
+    bare,
+    compressed: { ...bare, compression: true },
+    default: { server },
+  };
+  const cfg = variants[options.variant];
 
   return core.createApp({
     cfg: {

@@ -14,7 +14,7 @@ import { createLadderApp, RUNGS } from './Ladder/Ladder';
 const app = await createLadderApp(core, z, { variant: 'bare' });
 
 describe('[Bench] Ladder', () => {
-  for (const rung of RUNGS.filter((entry) => entry.variant === 'bare')) {
+  for (const rung of RUNGS.filter((entry) => entry.variant === 'bare' && entry.stream !== true)) {
     test(rung.title, async ({ bench }) => {
       await bench(rung.title, async () => {
         await app.fetch(
