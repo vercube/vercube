@@ -49,14 +49,26 @@ export interface Rung {
    * the in-process bench leaves these out: a stream nobody reads stays open.
    */
   stream?: boolean;
+  /**
+   * The `Content-Encoding` the answer has to carry. Checked by the socket
+   * runner, so a build or a runtime that does not compress is not reported
+   * under the title of a compressed rung.
+   */
+  encoding?: string;
 }
 
 const JSON_BODY = JSON.stringify({ name: 'ladder', age: 30 });
 const JSON_HEADERS = { 'content-type': 'application/json' };
-const COOKIE = 'session=0123456789abcdef0123456789abcdef; theme=dark; lang=pl';
+// the cookie the ladder reads comes last, so the lookup walks the whole header
+const COOKIE = 'theme=dark; lang=pl; session=0123456789abcdef0123456789abcdef';
 const ACCEPT_ENCODING = 'gzip, deflate, br, zstd';
 
-/** What a browser sends with a `fetch()` to an API: a request is rarely three headers long. */
+/**
+ * What a browser sends with a `fetch()` to an API: a request is rarely three
+ * headers long. No `x-request-id`: a browser does not send one, and the request
+ * log would take it instead of making an id, so the rung would lose a cost
+ * while it adds one.
+ */
 const BROWSER_HEADERS = {
   'user-agent':
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -73,7 +85,6 @@ const BROWSER_HEADERS = {
   'sec-fetch-mode': 'cors',
   'sec-fetch-site': 'same-site',
   cookie: COOKIE,
-  'x-request-id': '7f1c2b9e-4a35-4d0e-9a51-0c9d1f1f2a77',
 };
 
 /**
@@ -137,10 +148,15 @@ export const RUNGS: readonly Rung[] = [
     variant: 'compressed',
     headers: { 'accept-encoding': ACCEPT_ENCODING },
   }),
-  rung('zip-gzip', '50 object JSON payload, gzip', '/list', { variant: 'compressed', headers: { 'accept-encoding': 'gzip' } }),
+  rung('zip-gzip', '50 object JSON payload, gzip', '/list', {
+    variant: 'compressed',
+    headers: { 'accept-encoding': 'gzip' },
+    encoding: 'gzip',
+  }),
   rung('zip-br', '50 object JSON payload, br', '/list', {
     variant: 'compressed',
     headers: { 'accept-encoding': ACCEPT_ENCODING },
+    encoding: 'br',
   }),
   rung('default-plain', 'plain, default config', '/plain', { variant: 'default' }),
   rung('default-browser', 'plain, default config, browser headers', '/plain', { variant: 'default', headers: BROWSER_HEADERS }),
@@ -265,13 +281,12 @@ export async function createLadderApp(core: Core, z: SchemaBuilder, options: Lad
     throw new core.NotFoundError('Order not found');
   });
 
+  route(controller, 'headers', [Get('/headers')], [core.Headers()], (headers: Record<string, string>) => ({
+    agent: headers['user-agent'],
+  }));
+
   // Newer than the oldest build the ladder is pointed at: a build without them
   // still starts, and their rungs are left out with `--rungs`.
-  if (core.Headers !== undefined) {
-    route(controller, 'headers', [Get('/headers')], [core.Headers()], (headers: Record<string, string>) => ({
-      agent: headers['user-agent'],
-    }));
-  }
 
   if (core.Cookie !== undefined) {
     route(controller, 'cookie', [Get('/cookie')], [core.Cookie('session')], (session: string) => ({ session }));
