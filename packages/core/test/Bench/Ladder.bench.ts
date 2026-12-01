@@ -9,12 +9,13 @@ import { createLadderApp, RUNGS } from './Ladder/Ladder';
  * It sees the framework's own work and nothing of the server underneath, so it
  * guards against regressions. The numbers that count come from real sockets:
  * `pnpm bench:ladder`. The default configuration is left to that runner, as it
- * writes a log line per request.
+ * writes a log line per request, and so are the compressed variant and the
+ * rungs that answer with a stream: nothing here reads a body.
  */
 const app = await createLadderApp(core, z, { variant: 'bare' });
 
 describe('[Bench] Ladder', () => {
-  for (const rung of RUNGS.filter((entry) => entry.variant === 'bare')) {
+  for (const rung of RUNGS.filter((entry) => entry.variant === 'bare' && entry.stream !== true)) {
     test(rung.title, async ({ bench }) => {
       await bench(rung.title, async () => {
         await app.fetch(

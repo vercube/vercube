@@ -184,8 +184,8 @@ async function stopServer(server: Server): Promise<void> {
 }
 
 /**
- * Checks that a rung answers with the status it is supposed to, so a broken
- * route is not reported as a fast one.
+ * Checks that a rung answers with the status and the encoding it is supposed
+ * to, so a broken route is not reported as a fast one.
  *
  * @param {Server} server - The server to ask
  * @param {Rung} rung - The rung
@@ -196,7 +196,8 @@ async function assertRung(server: Server, rung: Rung): Promise<void> {
   const response = await fetch(`http://${HOST}:${server.port}${rung.path}`, {
     method: rung.method,
     // no keep-alive: a pooled connection the server closed while idle would fail the next check
-    headers: { ...rung.headers, connection: 'close' },
+    // the rung's own `accept-encoding`, or none: `fetch` would otherwise ask for every encoding it knows
+    headers: { 'accept-encoding': 'identity', ...rung.headers, connection: 'close' },
     body: rung.body,
     redirect: 'manual',
   });
@@ -205,6 +206,14 @@ async function assertRung(server: Server, rung: Rung): Promise<void> {
 
   if (response.status !== rung.status) {
     throw new Error(`${rung.id} on ${server.target.label}: expected ${rung.status}, got ${response.status}`);
+  }
+
+  const encoding = response.headers.get('content-encoding');
+
+  if (rung.encoding !== undefined && encoding !== rung.encoding) {
+    throw new Error(
+      `${rung.id} on ${server.target.label}: expected the body encoded as ${rung.encoding}, got ${encoding ?? 'none'}`,
+    );
   }
 }
 
