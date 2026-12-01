@@ -103,6 +103,42 @@ class HeadersController {
   }
 }
 
+class GuardMiddleware extends BaseMiddleware {
+  public override onRequest(): void {
+    throw new UnauthorizedError('nope');
+  }
+}
+
+class LateGuardMiddleware extends BaseMiddleware {
+  public override onRequest(_request: Request, response: Response): void {
+    response.headers.set('x-request-seen', 'yes');
+
+    throw new UnauthorizedError('nope');
+  }
+}
+
+@Controller('/guarded')
+class GuardedController {
+  @Get('/untouched')
+  @Middleware(GuardMiddleware)
+  public untouched(): unknown {
+    return { ok: true };
+  }
+
+  @Get('/touched')
+  @Middleware(LateGuardMiddleware)
+  public touched(): unknown {
+    return { ok: true };
+  }
+
+  @Get('/action')
+  @Middleware(GuardMiddleware)
+  @SetHeader('x-set-header', 'yes')
+  public action(): unknown {
+    return { ok: true };
+  }
+}
+
 @Controller('/denied')
 @Middleware(CorsMiddleware)
 @Middleware(DenyMiddleware)
@@ -124,6 +160,7 @@ describe('Headers of handler-built responses', () => {
       setup: (instance) => {
         instance.container.bind(HeadersController);
         instance.container.bind(DeniedController);
+        instance.container.bind(GuardedController);
       },
     });
   });
@@ -238,6 +275,29 @@ describe('Headers of handler-built responses', () => {
     expect(response.headers.get('access-control-allow-origin')).toBe('*');
     expect(response.headers.getSetCookie()).toEqual(['session=abc', 'csrf=xyz']);
     expect(response.headers.get('content-type')).not.toBe('application/pdf');
+  });
+
+  it('should answer an error with its own headers when nothing touched the response', async () => {
+    const response = await fetch('/untouched', '/guarded');
+
+    expect(response.status).toBe(401);
+    expect([...response.headers]).toEqual([['content-type', 'application/json']]);
+    expect(await response.json()).toMatchObject({ status: 401, message: 'nope' });
+  });
+
+  it('should keep a header a middleware set before it failed', async () => {
+    const response = await fetch('/touched', '/guarded');
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('x-request-seen')).toBe('yes');
+  });
+
+  it('should answer a middleware error on a route with static actions like before', async () => {
+    const response = await fetch('/action', '/guarded');
+
+    // actions run after the middlewares, so their header is not set yet
+    expect(response.status).toBe(401);
+    expect([...response.headers]).toEqual([['content-type', 'application/json']]);
   });
 
   it('should copy middleware headers onto a response a middleware ended the request with', async () => {

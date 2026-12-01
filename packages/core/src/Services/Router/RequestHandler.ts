@@ -1168,6 +1168,12 @@ export class RequestHandler {
 
     const response = this.handleError(error);
 
+    // No middleware asked for the headers of the intermediate response and no
+    // action set one, so it has nothing the error response should carry.
+    if (isUntouched(state.response) && state.response.fixed === undefined) {
+      return response;
+    }
+
     return response instanceof Promise
       ? response.then((settled) => mergeResponseHeaders(settled, state.response, false))
       : mergeResponseHeaders(response, state.response, false);
