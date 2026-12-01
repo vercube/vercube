@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { EvlogMiddleware, EVLOG_FINISH_KEY } from '../../src/Middleware/EvlogMiddleware';
 import { RequestContext } from '../../src/Services/Router/RequestContext';
@@ -85,6 +86,58 @@ describe('headers of the request log', () => {
     });
 
     expect(seen).toEqual({ 'user-agent': 'vitest', 'x-request-id': 'req-1', 'x-tenant': 'acme' });
+  });
+
+  it('prints the headers, although printing does not read them', async () => {
+    let printed = '';
+
+    await log({
+      drain: (context: { headers: Record<string, string> }) => {
+        printed = inspect(context.headers);
+      },
+    });
+
+    expect(printed).toContain("'user-agent': 'vitest'");
+    expect(printed).not.toContain('secret');
+  });
+
+  it('can be frozen before it was read', async () => {
+    let frozen: Record<string, string> | undefined;
+
+    await log({
+      drain: (context: { headers: Record<string, string> }) => {
+        frozen = Object.freeze(context.headers);
+      },
+    });
+
+    expect(Object.isFrozen(frozen)).toBe(true);
+    expect({ ...frozen }).toEqual({ 'user-agent': 'vitest', accept: 'application/json', 'x-request-id': 'req-1' });
+  });
+
+  it('tries again when extracting the headers failed', async () => {
+    const incoming = request();
+    const read: unknown[] = [];
+
+    vi.spyOn(incoming.headers, 'forEach').mockImplementationOnce(() => {
+      throw new Error('unreadable');
+    });
+
+    await log(
+      {
+        drain: (context: { headers: Record<string, string> }) => {
+          try {
+            read.push(context.headers.accept);
+          } catch (error) {
+            read.push((error as Error).message);
+          }
+
+          read.push(context.headers.accept);
+        },
+      },
+      incoming,
+    );
+
+    expect(read).toEqual(['unreadable', 'application/json']);
   });
 
   it('does not walk the headers of a request nobody asks about', async () => {

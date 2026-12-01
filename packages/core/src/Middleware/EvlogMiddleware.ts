@@ -107,38 +107,63 @@ export class EvlogMiddleware extends BaseMiddleware<BaseEvlogOptions> {
  */
 export type EvlogRequestLogger = RequestLogger;
 
+/** What Node, Bun and Deno call to print an object. */
+const INSPECT = Symbol.for('nodejs.util.inspect.custom');
+
 /**
  * The safe headers of a request, worked out the first time something looks at
  * them. The logger only hands them on to enrichers, drains and plugins, and
  * most applications have none that reads them, so copying and filtering every
  * header of every request is work nobody uses.
  *
- * What comes back is an empty object that fills itself on the first read, and
- * is an ordinary object from then on: every operation runs on the object
- * itself, so it lists, spreads and serializes like the extracted headers.
+ * What comes back is a proxy around an empty object. The first operation on
+ * it, a read, a write, a listing or a freeze, fills that object with the
+ * extracted headers, and every operation then runs on the object itself, so it
+ * reads, lists, spreads, prints and turns into JSON like the extracted headers.
+ *
+ * It stays a proxy, which `structuredClone()` and `postMessage()` refuse: a
+ * drain that hands the headers to a worker spreads them first.
  *
  * @param {Headers} headers - The request headers
  * @returns {Record<string, string>} The safe headers, extracted on demand
  */
 function lazyHeaders(headers: Headers): Record<string, string> {
-  let filled = false;
+  // let go of once read, so a drain that keeps its context does not keep the request
+  let source: Headers | undefined = headers;
 
-  const fill = (target: Record<string, string>): Record<string, string> => {
-    if (!filled) {
-      filled = true;
-      Object.assign(target, extractSafeHeaders(headers));
+  const fill = (target: Record<string | symbol, unknown>): Record<string, string> => {
+    if (source !== undefined) {
+      // Extracted first: when that throws, nothing was written and the next
+      // operation tries again, instead of leaving the headers empty for good.
+      const safe = extractSafeHeaders(source);
+
+      delete target[INSPECT];
+      Object.assign(target, safe);
+      source = undefined;
     }
 
-    return target;
+    return target as Record<string, string>;
   };
 
-  return new Proxy({} as Record<string, string>, {
-    get: (target, key, receiver) => Reflect.get(fill(target), key, receiver),
-    has: (target, key) => Reflect.has(fill(target), key),
-    ownKeys: (target) => Reflect.ownKeys(fill(target)),
-    getOwnPropertyDescriptor: (target, key) => Reflect.getOwnPropertyDescriptor(fill(target), key),
-    set: (target, key, value, receiver) => Reflect.set(fill(target), key, value, receiver),
-    defineProperty: (target, key, descriptor) => Reflect.defineProperty(fill(target), key, descriptor),
-    deleteProperty: (target, key) => Reflect.deleteProperty(fill(target), key),
+  const target: Record<string | symbol, unknown> = {};
+
+  // Printing an object looks at it without asking the proxy, and would show
+  // an empty one. Hidden, and gone once the object is filled.
+  Object.defineProperty(target, INSPECT, {
+    value: () => ({ ...fill(target) }),
+    enumerable: false,
+    configurable: true,
+    writable: true,
   });
+
+  return new Proxy(target, {
+    get: (object, key, receiver) => Reflect.get(fill(object), key, receiver),
+    has: (object, key) => Reflect.has(fill(object), key),
+    ownKeys: (object) => Reflect.ownKeys(fill(object)),
+    getOwnPropertyDescriptor: (object, key) => Reflect.getOwnPropertyDescriptor(fill(object), key),
+    set: (object, key, value, receiver) => Reflect.set(fill(object), key, value, receiver),
+    defineProperty: (object, key, descriptor) => Reflect.defineProperty(fill(object), key, descriptor),
+    deleteProperty: (object, key) => Reflect.deleteProperty(fill(object), key),
+    preventExtensions: (object) => Reflect.preventExtensions(fill(object)),
+  }) as Record<string, string>;
 }
