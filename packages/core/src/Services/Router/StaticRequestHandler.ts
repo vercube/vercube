@@ -17,7 +17,7 @@ import type { Stats } from 'node:fs';
  * - Processing GET requests for static assets
  */
 
-/** How long the real path of a static directory is remembered, in milliseconds. */
+/** How long the real path of a static directory and the working directory are remembered, in milliseconds. */
 const ROOT_TTL = 1000;
 
 /** What is known about a served directory. */
@@ -137,7 +137,7 @@ export class StaticRequestHandler {
    * The served directories as absolute paths. Asking for the working directory
    * is a system call, and on Deno a slow one, so it is asked once per
    * {@link ROOT_TTL} instead of once per request. A process that changes its
-   * directory is followed after that moment, on both paths at once.
+   * directory is followed after that moment.
    *
    * @param {number} now - The current time
    * @returns {string[]} One absolute path per served directory
