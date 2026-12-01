@@ -51,7 +51,7 @@
     "@vercube/devkit": "workspace:^",
     "@vercube/queue": "workspace:^",
     "@vercube/testing": "workspace:^",
-    "ioredis": "^5.0.0 || ^6.0.0",
+    "ioredis": "^5.2.5 || ^6.0.0",
     "pg": "^8.15.0"
   },
   "peerDependenciesMeta": {

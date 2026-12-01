@@ -35,7 +35,7 @@
   },
   "peerDependencies": {
     "@aws-sdk/client-s3": "^3.0.0",
-    "ioredis": "^5.0.0 || ^6.0.0"
+    "ioredis": "^5.2.5 || ^6.0.0"
   },
   "peerDependenciesMeta": {
     "@aws-sdk/client-s3": {
