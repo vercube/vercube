@@ -2,6 +2,7 @@ import { BadRequestError } from '@vercube/core';
 import { getErrorGuidance } from '@vercube/di';
 import { describe, expect, it, vi } from 'vitest';
 import { WebsocketService, WebsocketTypes } from '../../src';
+import { encodeAdapterMessage, RedisWebsocketAdapter } from '../../src/Adapters/RedisAdapter';
 
 const schema = { '~standard': { version: 1, vendor: 'test', validate: () => ({ issues: [] }) } } as any;
 
@@ -76,5 +77,39 @@ describe('WsErrors', () => {
     expect(error.errors).toBe(issues);
     expect(JSON.stringify(error)).toBe(JSON.stringify(plain));
     expect(getErrorGuidance(error)?.code).toBe('VERCUBE_WS_MESSAGE_INVALID');
+  });
+
+  it('describes hooks read before the service is initialized', () => {
+    let error: unknown;
+
+    try {
+      void new WebsocketService().hooks;
+    } catch (error_) {
+      error = error_;
+    }
+
+    expect((error as Error).message).toBe('WebsocketService is not initialized. Did you add the WebsocketPlugin?');
+    expect(getErrorGuidance(error)?.code).toBe('VERCUBE_WS_SERVICE_NOT_INITIALIZED');
+  });
+
+  it('describes a redis adapter used before init', async () => {
+    const adapter = new RedisWebsocketAdapter({ client: {} as any });
+    const error = await adapter.publish({ room: 'r', instanceId: 'i', data: 'x' }).catch((error_: unknown) => error_);
+
+    expect((error as Error).message).toBe('RedisWebsocketAdapter::not initialized');
+    expect(getErrorGuidance(error)?.code).toBe('VERCUBE_WS_REDIS_ADAPTER_NOT_INITIALIZED');
+  });
+
+  it('describes an instance id that does not fit the header', () => {
+    let error: unknown;
+
+    try {
+      encodeAdapterMessage({ room: 'r', instanceId: 'i'.repeat(70_000), data: 'x' });
+    } catch (error_) {
+      error = error_;
+    }
+
+    expect((error as Error).message).toBe('RedisWebsocketAdapter::instance id is too long');
+    expect(getErrorGuidance(error)?.code).toBe('VERCUBE_WS_REDIS_ADAPTER_INSTANCE_ID_TOO_LONG');
   });
 });
