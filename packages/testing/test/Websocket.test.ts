@@ -1,4 +1,4 @@
-import { Inject } from '@vercube/di';
+import { getErrorGuidance, Inject } from '@vercube/di';
 // oxlint-disable no-unused-vars
 import {
   Data,
@@ -83,6 +83,8 @@ describe('connectWebsocket', () => {
 
     const error = await connectWebsocket(app, '/ws/boards/1', { query: { token: 'expired' } }).catch((error_) => error_);
     expect(error.response).toMatchObject({ status: 401, body: 'Token expired' });
+    expect(error).toBeInstanceOf(TestingError);
+    expect(getErrorGuidance(error)?.code).toBe('VERCUBE_TESTING_WEBSOCKET_UPGRADE_REJECTED');
   });
 
   it('exchanges JSON events with the context of the peer', async () => {
@@ -105,7 +107,10 @@ describe('connectWebsocket', () => {
     expect(await bob.next()).toEqual(new Uint8Array([1, 2, 3]));
     expect(alice.frames).toEqual([]);
     expect(carol.frames).toEqual([]);
-    await expect(carol.next(10)).rejects.toThrow('No websocket frame arrived within 10ms');
+    const timeout = await carol.next(10).catch((error_: unknown) => error_);
+
+    expect((timeout as Error).message).toBe('No websocket frame arrived within 10ms');
+    expect(getErrorGuidance(timeout)?.code).toBe('VERCUBE_TESTING_WEBSOCKET_FRAME_TIMEOUT');
   });
 
   it('runs the close hook on either side', async () => {
@@ -114,7 +119,10 @@ describe('connectWebsocket', () => {
     await ws.emit('kick');
 
     await expect.poll(() => ws.closed).toEqual({ code: 4000, reason: 'kicked' });
-    await expect(ws.send('x')).rejects.toThrow('closed');
+    const sent = await ws.send('x').catch((error_: unknown) => error_);
+
+    expect((sent as Error).message).toBe('Cannot send on a closed websocket');
+    expect(getErrorGuidance(sent)?.code).toBe('VERCUBE_TESTING_WEBSOCKET_CLOSED');
 
     const other = await connectWebsocket(app, '/ws/boards/1', { query: { token: 'secret' } });
     await other.close();

@@ -94,6 +94,23 @@ export const TestingErrors = defineErrorCatalog(
       fix: 'Compare the exchange in the message, also available as `error.request` and `error.response`, with the expectation, then correct the handler or the value passed to `.expect()`.',
       create: (message, { request, response }) => new TestingError(message, { request, response }),
     },
+    WEBSOCKET_CLOSED: {
+      message: 'Cannot send on a closed websocket',
+      why: '`send()` or `emit()` was called on a test websocket that is already closed, by the test through `close()` or by the server. A closed connection reaches no handler.',
+      fix: 'Send before `close()`, and read `closed` when the server may have ended the connection. Open a new one with `connectWebsocket()` when the test needs to go on.',
+    },
+    WEBSOCKET_FRAME_TIMEOUT: {
+      message: ({ timeout }: { timeout: number }) => `No websocket frame arrived within ${timeout}ms`,
+      why: '`next()` or `nextEvent()` waited for a frame and the server sent none in time. The handler did not answer, answered another peer, or needs longer than the timeout.',
+      fix: 'Check that the handler sends to this peer, or to a room it joined. Pass a longer timeout to `next(timeout)` when the answer is slow, and read `frames` to see what did arrive.',
+    },
+    WEBSOCKET_UPGRADE_REJECTED: {
+      message: ({ path, status, text }: { path: string; status: number; text: string } & Exchange) =>
+        `WebSocket upgrade to ${path} was rejected with ${status}: ${text}`,
+      why: 'The gateway refused the upgrade of `connectWebsocket()`: the origin check, an `@OnConnectionAttempt()` handler or a missing namespace answered with a response instead of accepting the connection.',
+      fix: 'Read `error.response` for the status and the body the gateway answered with, then send the `query` or `headers` it expects in the options of `connectWebsocket()`, or assert the rejection with `rejects.toThrow()`.',
+      create: (message, { request, response }) => new TestingError(message, { request, response }),
+    },
   },
   { create: (message) => new TestingError(message) },
 );

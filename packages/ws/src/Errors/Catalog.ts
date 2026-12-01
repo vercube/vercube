@@ -30,12 +30,12 @@ export const WsErrors = defineErrorCatalog('VERCUBE_WS', {
   },
   REDIS_ADAPTER_NOT_INITIALIZED: {
     message: 'RedisWebsocketAdapter::not initialized',
-    why: 'The Redis adapter was asked to publish or subscribe before `init()` opened its connections. `WebsocketPlugin` calls `init()` for the adapter it is given, so the adapter was used on its own or before the application started.',
+    why: 'The Redis adapter was asked to publish, subscribe or unsubscribe before `init()` opened its connections, or after `close()` released them. `WebsocketPlugin` calls `init()` for the adapter it is given, so the adapter was used on its own or before the application started.',
     fix: 'Pass the adapter to the plugin with `app.addPlugin(WebsocketPlugin, { adapter: new RedisWebsocketAdapter() })`, or call `init()` before `publish()` and `subscribe()`.',
   },
   REDIS_ADAPTER_INSTANCE_ID_TOO_LONG: {
     message: 'RedisWebsocketAdapter::instance id is too long',
     why: 'A message is sent to Redis with a header that holds the id of the instance, and the length of that header is stored in 16 bits. The id does not fit.',
-    fix: 'Use an instance id whose header stays under 65535 bytes. The id the websocket service generates is always short enough.',
+    fix: 'Use an instance id whose header is at most 65535 bytes. The id the websocket service generates is always short enough.',
   },
 });

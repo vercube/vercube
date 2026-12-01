@@ -1,5 +1,5 @@
 import { $WebsocketService, WebsocketPlugin } from '@vercube/ws';
-import { TestingError } from './Errors/TestingError';
+import { TestingErrors } from './Errors/Catalog';
 import type { TestingTypes } from './Types/TestingTypes';
 import type { Container } from '@vercube/di';
 import type { WebsocketService, WebsocketTypes, WSPeer } from '@vercube/ws';
@@ -145,7 +145,7 @@ export class TestWebsocket {
    */
   public async send(data: string | Uint8Array | ArrayBuffer | object): Promise<void> {
     if (this.closed) {
-      throw new TestingError('Cannot send on a closed websocket');
+      throw TestingErrors.WEBSOCKET_CLOSED();
     }
 
     const frame = data instanceof ArrayBuffer ? new Uint8Array(data) : (toFrame(data) as TestWebsocketFrame);
@@ -184,7 +184,7 @@ export class TestWebsocket {
 
       const timer = setTimeout(() => {
         this.fWaiters.splice(this.fWaiters.indexOf(waiter), 1);
-        reject(new TestingError(`No websocket frame arrived within ${timeout}ms`));
+        reject(TestingErrors.WEBSOCKET_FRAME_TIMEOUT({ timeout }));
       }, timeout);
 
       this.fWaiters.push(waiter);
@@ -314,7 +314,10 @@ export async function connectWebsocket(
   if (result instanceof Response) {
     const body = await result.text().catch(() => '');
 
-    throw new TestingError(`WebSocket upgrade to ${url.pathname} was rejected with ${result.status}: ${body}`, {
+    throw TestingErrors.WEBSOCKET_UPGRADE_REJECTED({
+      path: url.pathname,
+      status: result.status,
+      text: body,
       request: { method: 'GET', url: url.toString(), headers },
       response: { status: result.status, headers: result.headers, body },
     });
