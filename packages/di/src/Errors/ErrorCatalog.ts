@@ -181,6 +181,14 @@ export function defineErrorCatalog<
         // "Error" there, and that line is what a log shows.
         if (Object.isExtensible(error)) {
           error.stack = `${error.name}: ${error.message}`;
+
+          // JavaScriptCore gives an error created without frames no `stack` of
+          // its own, so the assignment adds it as an enumerable field, which is
+          // what an error is answered and logged with. Only then is it
+          // redefined: doing it to every error would cost V8 its fast properties.
+          if (Object.prototype.propertyIsEnumerable.call(error, 'stack')) {
+            Object.defineProperty(error, 'stack', { enumerable: false });
+          }
         }
       } else {
         error = build(text, params);

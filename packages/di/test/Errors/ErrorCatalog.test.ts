@@ -190,6 +190,28 @@ describe('defineErrorCatalog()', () => {
     expect(new Error('after').stack!.split('\n').length).toBeGreaterThan(1);
   });
 
+  it('keeps the stack of an entry marked `stack: false` out of the fields of the error', () => {
+    // What JavaScriptCore does for an error created without frames: it has no
+    // `stack` of its own, so the catalog is the one that adds it.
+    class BareError extends Error {
+      public status = 400;
+
+      constructor(message: string) {
+        super(message);
+        delete (this as { stack?: string }).stack;
+      }
+    }
+
+    const catalog = defineErrorCatalog('X', {
+      REJECTED: { message: 'Rejected', why: 'w', fix: 'f', stack: false, create: (message) => new BareError(message) },
+    });
+    const error = catalog.REJECTED();
+
+    expect(error.stack).toBe('Error: Rejected');
+    expect(Object.keys(error)).toEqual(['status']);
+    expect(JSON.stringify(error)).toBe('{"status":400}');
+  });
+
   it('names the error in the stack of a class that builds its own, as HttpError does', () => {
     class LateMessageError extends Error {
       public override name: string = 'LateMessageError';
