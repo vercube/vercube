@@ -69,7 +69,7 @@ export class EvlogMiddleware extends BaseMiddleware<BaseEvlogOptions> {
       method: request.method,
       path: getRequestPathname(request),
       requestId: this.resolveRequestId(request),
-      headers: extractSafeHeaders(request.headers),
+      headers: lazyHeaders(request.headers),
       ...options,
     });
 
@@ -106,3 +106,39 @@ export class EvlogMiddleware extends BaseMiddleware<BaseEvlogOptions> {
  * Request-scoped wide-event logger type, re-exported for handler ergonomics.
  */
 export type EvlogRequestLogger = RequestLogger;
+
+/**
+ * The safe headers of a request, worked out the first time something looks at
+ * them. The logger only hands them on to enrichers, drains and plugins, and
+ * most applications have none that reads them, so copying and filtering every
+ * header of every request is work nobody uses.
+ *
+ * What comes back is an empty object that fills itself on the first read, and
+ * is an ordinary object from then on: every operation runs on the object
+ * itself, so it lists, spreads and serializes like the extracted headers.
+ *
+ * @param {Headers} headers - The request headers
+ * @returns {Record<string, string>} The safe headers, extracted on demand
+ */
+function lazyHeaders(headers: Headers): Record<string, string> {
+  let filled = false;
+
+  const fill = (target: Record<string, string>): Record<string, string> => {
+    if (!filled) {
+      filled = true;
+      Object.assign(target, extractSafeHeaders(headers));
+    }
+
+    return target;
+  };
+
+  return new Proxy({} as Record<string, string>, {
+    get: (target, key, receiver) => Reflect.get(fill(target), key, receiver),
+    has: (target, key) => Reflect.has(fill(target), key),
+    ownKeys: (target) => Reflect.ownKeys(fill(target)),
+    getOwnPropertyDescriptor: (target, key) => Reflect.getOwnPropertyDescriptor(fill(target), key),
+    set: (target, key, value, receiver) => Reflect.set(fill(target), key, value, receiver),
+    defineProperty: (target, key, descriptor) => Reflect.defineProperty(fill(target), key, descriptor),
+    deleteProperty: (target, key) => Reflect.deleteProperty(fill(target), key),
+  });
+}
