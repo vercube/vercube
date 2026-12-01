@@ -212,7 +212,66 @@ describe('defineErrorCatalog()', () => {
     expect(JSON.stringify(error)).toBe('{"status":400}');
   });
 
-  it('names the error in the stack of a class that builds its own, as HttpError does', () => {
+  it('returns an error whose own stack cannot be redefined, with the attributes it had', () => {
+    class PinnedError extends Error {
+      constructor(message: string) {
+        super(message);
+        Object.defineProperty(this, 'stack', { value: 'pinned', enumerable: true, writable: true, configurable: false });
+      }
+    }
+
+    const catalog = defineErrorCatalog('X', {
+      PINNED: { message: 'Pinned', why: 'w', fix: 'f', stack: false, create: (message) => new PinnedError(message) },
+    });
+    const error = catalog.PINNED();
+
+    expect(getErrorGuidance(error)?.code).toBe('X_PINNED');
+    // the line is written, the attributes the class chose stay
+    expect(Object.getOwnPropertyDescriptor(error, 'stack')).toEqual({
+      value: 'Error: Pinned',
+      enumerable: true,
+      writable: true,
+      configurable: false,
+    });
+  });
+
+  it('returns an error whose stack cannot be written at all', () => {
+    class ReadOnlyError extends Error {
+      constructor(message: string) {
+        super(message);
+        Object.defineProperty(this, 'stack', { value: 'fixed', enumerable: false, writable: false, configurable: false });
+      }
+    }
+
+    class GetterError extends Error {
+      public override get stack(): string {
+        return 'computed';
+      }
+    }
+
+    const catalog = defineErrorCatalog('X', {
+      READ_ONLY: { message: 'm', why: 'w', fix: 'f', stack: false, create: (message) => new ReadOnlyError(message) },
+      GETTER: {
+        message: 'm',
+        why: 'w',
+        fix: 'f',
+        stack: false,
+        create: (message) => {
+          const error = new GetterError(message);
+
+          // as on JavaScriptCore, where nothing of its own shadows the getter
+          delete (error as { stack?: string }).stack;
+
+          return error;
+        },
+      },
+    });
+
+    expect(catalog.READ_ONLY().stack).toBe('fixed');
+    expect(catalog.GETTER().stack).toBe('computed');
+  });
+
+  it('names the error in the stack of a class that builds its own stack', () => {
     class LateMessageError extends Error {
       public override name: string = 'LateMessageError';
 
