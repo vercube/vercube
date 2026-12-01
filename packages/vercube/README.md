@@ -76,6 +76,8 @@ pnpm add -D @vercube/cli          # the vercube command
 
 Importing the subpath of a peer that is not installed fails with an error that names the package to install.
 
+The `vercube` command (`vercube dev`, `vercube build`, `vercube add`) belongs to `@vercube/cli`. This package declares the same command and forwards it, so the scripts of a project work with either one installed first. Without `@vercube/cli` the command only says what to install. A new project starts with `pnpm create vercube`.
+
 ## 🔁 `vercube` and `@vercube/*`
 
 `vercube` contains no code of its own. Every entry re-exports the scoped package, so both names give the same module: a class imported from `vercube/queue` is the class `@vercube/queue` exports, and injection works across the two styles. Nothing is deprecated, and a library can keep depending on `@vercube/*` directly.

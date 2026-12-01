@@ -1106,9 +1106,6 @@ importers:
       '@vercube/cache':
         specifier: workspace:*
         version: link:../cache
-      '@vercube/cli':
-        specifier: workspace:^
-        version: link:../cli
       '@vercube/client':
         specifier: workspace:*
         version: link:../client
@@ -1146,6 +1143,9 @@ importers:
         specifier: workspace:*
         version: link:../ws
     devDependencies:
+      '@vercube/cli':
+        specifier: workspace:*
+        version: link:../cli
       '@vercube/nitro':
         specifier: workspace:*
         version: link:../nitro
