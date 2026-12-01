@@ -12,12 +12,15 @@ import {
 } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  BadRequestError,
+  BaseMiddleware,
   Compression,
   Controller,
   createApp,
   Get,
   Head,
   HttpServer,
+  Middleware,
   SetHeader,
   Sse,
   Status,
@@ -27,6 +30,7 @@ import {
   type ConfigTypes,
 } from '../../src';
 import { ResponseCompressor } from '../../src/Services/Compression/ResponseCompressor';
+import { rememberBody } from '../../src/Utils/KnownBody';
 
 const LARGE = 'vercube compresses this line. '.repeat(200);
 const SMALL = 'tiny';
@@ -79,8 +83,37 @@ function decode(encoding: string | null, body: Uint8Array): string {
   }
 }
 
+class PassMiddleware extends BaseMiddleware {
+  // sets a header, so the answer is built from the intermediate response
+  public override onRequest(_request: Request, response: Response): void {
+    response.headers.set('x-piped', 'yes');
+  }
+}
+
 @Controller('/c')
 class CompressionController {
+  @Get('/piped')
+  @Middleware(PassMiddleware)
+  public piped(): { text: string } {
+    return { text: LARGE };
+  }
+
+  @Get('/ascii')
+  public ascii(): { text: string } {
+    // long enough that it could pass the threshold in the worst encoding, short enough that it does not
+    return { text: 'a'.repeat(600) };
+  }
+
+  @Get('/rejected')
+  public rejected(): never {
+    throw new BadRequestError(LARGE);
+  }
+
+  @Get('/crashed')
+  public crashed(): never {
+    throw new Error(LARGE);
+  }
+
   @Get('/large')
   public large(): { text: string } {
     return { text: LARGE };
@@ -813,6 +846,202 @@ describe('response compression', () => {
 
       expect(response.headers.get('content-encoding')).toBe('gzip');
       await expect(response.arrayBuffer()).rejects.toThrow();
+    });
+  });
+
+  describe('a body the framework serialized', () => {
+    /** A response remembered the way the request handler remembers the ones it builds. */
+    const serialized = (text: string, headers: Record<string, string> = {}): { response: Response; asked: () => boolean } => {
+      const response = rememberBody(new Response(text, { headers: { 'content-type': 'application/json', ...headers } }), text);
+      const body = response.body;
+      let asked = false;
+
+      Object.defineProperty(response, 'body', {
+        get: (): ReadableStream<Uint8Array> | null => {
+          asked = true;
+
+          return body;
+        },
+      });
+
+      return { response, asked: () => asked };
+    };
+
+    let compressor: ResponseCompressor;
+
+    beforeAll(async () => {
+      compressor = (await ResponseCompressor.create(true))!;
+    });
+
+    it('is left as it is under the threshold, without being asked for its body', () => {
+      const { response, asked } = serialized(JSON.stringify({ message: 'Hello, World!' }));
+
+      expect(compressor.compress(request('/'), response)).toBe(response);
+      expect(asked()).toBe(false);
+      expect(response.headers.get('vary')).toBe('Accept-Encoding');
+      expect(response.headers.get('content-encoding')).toBeNull();
+    });
+
+    it.each(['br', 'gzip', 'deflate', 'zstd'])('is compressed with %s in one call and says how long it is', async (encoding) => {
+      const target = (await ResponseCompressor.create({ encodings: [encoding as never] }))!;
+      const text = JSON.stringify({ text: LARGE });
+      const { response, asked } = serialized(text);
+      const compressed = await target.compress(request('/', encoding), response);
+      const bytes = new Uint8Array(await compressed.arrayBuffer());
+
+      expect(asked()).toBe(false);
+      expect(compressed.headers.get('content-encoding')).toBe(encoding);
+      expect(compressed.headers.get('content-length')).toBe(String(bytes.byteLength));
+      expect(compressed.headers.get('vary')).toBe('Accept-Encoding');
+      expect(bytes.byteLength).toBeLessThan(text.length);
+      expect(decode(encoding, bytes)).toBe(text);
+    });
+
+    it('counts bytes, not characters, against the threshold', async () => {
+      // 600 characters of two bytes each: under 1024 as text, over it on the wire
+      const wide = serialized('ż'.repeat(600));
+      // 341 characters cannot reach 1024 bytes whatever they are, so they are not even encoded
+      const short = serialized('ż'.repeat(341));
+
+      expect((await compressor.compress(request('/'), wide.response)).headers.get('content-encoding')).toBe('gzip');
+      expect(compressor.compress(request('/'), short.response)).toBe(short.response);
+      // 500 one-byte characters could be 1500 bytes, are 500, and stay as they are
+      const narrow = serialized('a'.repeat(500));
+
+      expect(compressor.compress(request('/'), narrow.response)).toBe(narrow.response);
+    });
+
+    it('keeps the headers of the response, weakens a strong ETag and drops what described the old bytes', async () => {
+      const { response } = serialized(JSON.stringify({ text: LARGE }), {
+        etag: '"abc"',
+        vary: 'Origin',
+        'accept-ranges': 'bytes',
+        'x-kept': 'yes',
+      });
+      const compressed = await compressor.compress(request('/'), response);
+
+      expect(compressed.status).toBe(200);
+      expect(compressed.headers.get('etag')).toBe('W/"abc"');
+      expect(compressed.headers.get('vary')).toBe('Origin, Accept-Encoding');
+      expect(compressed.headers.get('accept-ranges')).toBeNull();
+      expect(compressed.headers.get('x-kept')).toBe('yes');
+      expect(compressed.headers.get('content-type')).toBe('application/json');
+    });
+
+    it('goes through the stream when it is too long to hold twice', async () => {
+      const text = JSON.stringify({ text: 'x'.repeat(1024 * 1024) });
+      const { response, asked } = serialized(text);
+      const compressed = await compressor.compress(request('/'), response);
+
+      expect(asked()).toBe(true);
+      expect(compressed.headers.get('content-encoding')).toBe('gzip');
+      // a stream does not know its length
+      expect(compressed.headers.get('content-length')).toBeNull();
+      expect(await read(compressed)).toBe(text);
+    });
+
+    it('is what a handler result and an error answer are', async () => {
+      const json = await app.fetch(request('/c/large'));
+
+      expect(json.headers.get('content-encoding')).toBe('gzip');
+      expect(Number(json.headers.get('content-length'))).toBeGreaterThan(0);
+      expect(JSON.parse(await read(json))).toEqual({ text: LARGE });
+
+      const small = await app.fetch(request('/c/small'));
+
+      expect(small.headers.get('content-encoding')).toBeNull();
+      expect(small.headers.get('vary')).toBe('Accept-Encoding');
+      expect(await small.json()).toEqual({ text: SMALL });
+
+      const failed = await app.fetch(request(`/c/${'missing'.repeat(200)}`));
+
+      expect(failed.status).toBe(404);
+      expect(failed.headers.get('content-encoding')).toBeNull();
+    });
+
+    // One per place the framework serializes a response. Each of them has a
+    // length only because its text was remembered: a streamed body has none.
+    it.each([
+      ['a route with static actions', '/c/etag', 200],
+      ['a route with a middleware', '/c/piped', 200],
+      ['an HttpError', '/c/rejected', 400],
+    ])('is the answer of %s', async (_name, path, status) => {
+      const response = await app.fetch(request(path));
+
+      expect(response.status).toBe(status);
+      expect(response.headers.get('content-encoding')).toBe('gzip');
+      expect(Number(response.headers.get('content-length'))).toBeGreaterThan(0);
+      expect(await read(response)).toContain(LARGE.slice(0, 60));
+    });
+
+    it('is the answer of an unexpected error, which carries its message in development', async () => {
+      const target = await createApp({
+        cfg: {
+          requestLogging: false,
+          logLevel: 'silent' as never,
+          dev: true,
+          compression: true,
+          server: { static: { dirs: [] } },
+        },
+        configFile: false,
+        setup: (instance) => instance.container.bind(CompressionController),
+      });
+      const response = await target.fetch(request('/c/crashed'));
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get('content-encoding')).toBe('gzip');
+      expect(Number(response.headers.get('content-length'))).toBeGreaterThan(0);
+      expect(await read(response)).toContain(LARGE.slice(0, 60));
+    });
+
+    it('is left alone when its bytes stay under the threshold although its characters might not have', async () => {
+      const response = await app.fetch(request('/c/ascii'));
+
+      expect(response.headers.get('content-encoding')).toBeNull();
+      expect(response.headers.get('vary')).toBe('Accept-Encoding');
+      expect(await response.json()).toEqual({ text: 'a'.repeat(600) });
+    });
+
+    it('is sent empty when it is empty, even at a threshold of zero', async () => {
+      const target = (await ResponseCompressor.create({ threshold: 0 }))!;
+      const sent = await target.compress(request('/'), serialized('').response);
+
+      expect(sent.headers.get('content-encoding')).toBeNull();
+      expect(await sent.text()).toBe('');
+    });
+
+    it('keeps the rule for streams when it is labelled an event stream', async () => {
+      const { response } = serialized(`data: ${LARGE}\n\n`, { 'content-type': 'text/event-stream' });
+      const sent = await compressor.compress(request('/'), response);
+
+      expect(sent.headers.get('content-encoding')).toBeNull();
+    });
+
+    it('answers with an error response when the compression fails', async () => {
+      const target = await createCompressionApp(true);
+      const broken = target.container.get(HttpServer) as unknown as { fCompressor: { wholeCompressor: () => unknown } };
+
+      vi.spyOn(broken.fCompressor, 'wholeCompressor').mockReturnValue(() => Promise.reject(new Error('zlib is gone')));
+
+      const response = await target.fetch(request('/c/large'));
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get('content-encoding')).toBeNull();
+    });
+
+    it('falls back to the stream on a runtime without the one-call function', async () => {
+      const target = (await ResponseCompressor.create(true))!;
+      const internals = target as unknown as { fZlib: Record<string, unknown> };
+
+      // what a runtime with the streams but without `zlib.gzip()` looks like
+      internals.fZlib = new Proxy(internals.fZlib, { get: (zlib, key) => (key === 'gzip' ? undefined : Reflect.get(zlib, key)) });
+
+      const text = JSON.stringify({ text: LARGE });
+      const compressed = await target.compress(request('/'), serialized(text).response);
+
+      expect(compressed.headers.get('content-encoding')).toBe('gzip');
+      expect(compressed.headers.get('content-length')).toBeNull();
+      expect(await read(compressed)).toBe(text);
     });
   });
 

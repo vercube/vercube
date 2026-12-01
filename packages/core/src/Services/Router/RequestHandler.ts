@@ -5,6 +5,7 @@ import { FastResponse } from '../../Types/CommonTypes';
 import { getSetCookieName } from '../../Utils/Cookies';
 import { shareError } from '../../Utils/Errors';
 import { mergeVary } from '../../Utils/Headers';
+import { rememberBody } from '../../Utils/KnownBody';
 import { isSameMiddleware, resolveSlots } from '../../Utils/MiddlewareUtils';
 import { getStreamGuessedType, getStreamType, markLiveStream } from '../../Utils/Stream';
 import { skipsGlobalMiddlewares } from '../../Utils/Utils';
@@ -1249,7 +1250,9 @@ export class RequestHandler {
 
       assertSerializable(handlerResponse);
 
-      return new FastResponse(JSON.stringify(handlerResponse), fixed.json);
+      const text = JSON.stringify(handlerResponse);
+
+      return rememberBody(new FastResponse(text, fixed.json), text);
     }
 
     if (handlerResponse instanceof Response) {
@@ -1267,7 +1270,9 @@ export class RequestHandler {
 
     assertSerializable(handlerResponse);
 
-    return new FastResponse(JSON.stringify(handlerResponse), JSON_RESPONSE_INIT);
+    const text = JSON.stringify(handlerResponse);
+
+    return rememberBody(new FastResponse(text, JSON_RESPONSE_INIT), text);
   }
 
   /**
@@ -1507,11 +1512,13 @@ export class RequestHandler {
 
     // FastResponse leaves the body untouched until it is written to the socket,
     // while the global Response would immediately wrap it in a ReadableStream.
-    return new FastResponse(body, {
+    const response = new FastResponse(body, {
       status: fakeResponse.status ?? defaultStatus,
       statusText: fakeResponse.statusText ?? defaultStatusText,
       headers: fakeResponse.headers,
     });
+
+    return typeof body === 'string' ? rememberBody(response, body) : response;
   }
 
   /**
