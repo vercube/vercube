@@ -1171,8 +1171,8 @@ export class RequestHandler {
     // When no middleware asked for the headers of the intermediate response
     // and no action set one, it has nothing the error response should carry.
     // Looked at once the error handler is done, which may itself be handed
-    // the response. An answer that came from `fetch()` still goes through the
-    // merge, which drops the encoding of its already decoded body.
+    // the response. An answer the runtime marks as fetched still goes through
+    // the merge, which drops the encoding of its already decoded body.
     const merge = (settled: Response): Response =>
       isUntouched(state.response) && state.response.fixed === undefined && !isFetched(settled)
         ? settled
@@ -1713,9 +1713,11 @@ function isUntouched(response: Response): response is Response & PendingResponse
 }
 
 /**
- * Whether a response came from `fetch()`. One built with the framework's own
- * response class on Node did not, and is not asked: reading `type` there makes
- * it build the native response it exists to avoid.
+ * Whether a response came from `fetch()`, where the runtime says so through
+ * its `type`: Node and Deno do, Bun does not. The same test the merge uses to
+ * decide about its cleanup. One built with the framework's own response class
+ * on Node did not, and is not asked: reading `type` there makes it build the
+ * native response it exists to avoid.
  *
  * @param {Response} response - The response
  * @returns {boolean} True for a fetched response
