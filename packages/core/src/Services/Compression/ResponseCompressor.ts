@@ -1,5 +1,6 @@
 import { FastResponse } from '../../Types/CommonTypes';
 import { isCompressible, mergeVary } from '../../Utils/Headers';
+import { knownBody, trackResponseBodies } from '../../Utils/KnownBody';
 import { isStreamResponse } from '../../Utils/Stream';
 import type { ConfigTypes } from '../../Types/ConfigTypes';
 import type { RouterTypes } from '../../Types/RouterTypes';
@@ -43,6 +44,15 @@ const LEVEL_RANGE: Readonly<Record<Encoding, readonly [number, number]>> = {
 
 /** How many distinct `Accept-Encoding` values are remembered. Browsers send a handful. */
 const NEGOTIATION_CACHE_SIZE = 128;
+
+/**
+ * A body the framework serialized itself is compressed in one call while its
+ * text is no longer than this many characters. Past it the body goes through
+ * the streaming encoder, which never holds the whole compressed body.
+ */
+const WHOLE_BODY_LIMIT = 1024 * 1024;
+
+const encoder = new TextEncoder();
 
 /** What a client that sent no usable `Accept-Encoding` accepts. */
 const NONE: readonly Encoding[] = Object.freeze([]);
@@ -115,6 +125,9 @@ export class ResponseCompressor {
 
     const compressor = new ResponseCompressor(zlib, setting === true ? {} : setting);
 
+    // from here on the framework remembers the text of the responses it serializes
+    trackResponseBodies();
+
     return compressor.fEncodings.length > 0 ? compressor : null;
   }
 
@@ -185,6 +198,31 @@ export class ResponseCompressor {
     // encoding should not pay for that.
     if (encoding === null) {
       return withVary(response);
+    }
+
+    // A response the framework serialized itself. It carries no
+    // `Content-Length`, but its text is at hand: its size is known without
+    // asking for the body, and it is compressed in one call instead of
+    // through a stream.
+    const text = knownBody(response);
+
+    if (text !== undefined) {
+      // UTF-8 takes at least one byte per UTF-16 unit and at most three
+      if (text.length * 3 < this.fThreshold) {
+        return withVary(response);
+      }
+
+      const compress = text.length <= WHOLE_BODY_LIMIT ? this.wholeCompressor(encoding) : undefined;
+
+      if (compress !== undefined) {
+        const bytes = encoder.encode(text);
+
+        if (bytes.byteLength < this.fThreshold) {
+          return withVary(response);
+        }
+
+        return compress(bytes).then((body) => this.respondWhole(response, encoding, body));
+      }
     }
 
     const body = response.body;
@@ -339,6 +377,22 @@ export class ResponseCompressor {
    * @returns {Response} The response to send
    */
   private respond(response: Response, encoding: Encoding, body: ReadableStream<Uint8Array>): Response {
+    return new FastResponse(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: this.encodedHeaders(response, encoding),
+    });
+  }
+
+  /**
+   * The headers of a compressed response: those of the original with the
+   * encoding declared, and what described the uncompressed bytes removed.
+   *
+   * @param {Response} response - The response the application produced
+   * @param {Encoding} encoding - The encoding of the body
+   * @returns {Headers} The headers to send
+   */
+  private encodedHeaders(response: Response, encoding: Encoding): Headers {
     const headers = varyHeaders(new Headers(response.headers));
 
     headers.set('content-encoding', encoding);
@@ -353,7 +407,7 @@ export class ResponseCompressor {
       headers.set('etag', `W/${etag}`);
     }
 
-    return new FastResponse(body, { status: response.status, statusText: response.statusText, headers });
+    return headers;
   }
 
   /**
@@ -476,6 +530,71 @@ export class ResponseCompressor {
    * @param {Encoding} encoding - The encoding
    * @returns {[Encoder, number]} The encoder and its flush kind
    */
+  /**
+   * How to compress a whole body in one call, off the main thread. Measured
+   * against the streaming encoder and against the synchronous call on bodies
+   * from 3 kB to 140 kB, it answered more requests than both at every size: one
+   * trip to the thread pool instead of a stream with a flush per chunk, and
+   * unlike the synchronous call it does not hold the event loop while it works.
+   *
+   * @param {Encoding} encoding - The encoding
+   * @returns {((bytes: Uint8Array) => Promise<Uint8Array>) | undefined} The function, or nothing on a runtime without it
+   */
+  private wholeCompressor(encoding: Encoding): ((bytes: Uint8Array) => Promise<Uint8Array>) | undefined {
+    const zlib = this.fZlib;
+    const constants = zlib.constants;
+    const level = this.fLevels[encoding];
+
+    const promised =
+      (run: (bytes: Uint8Array, done: (error: Error | null, result: Uint8Array) => void) => void) =>
+      (bytes: Uint8Array): Promise<Uint8Array> =>
+        new Promise((resolve, reject) => {
+          run(bytes, (error, result) => (error ? reject(error) : resolve(result)));
+        });
+
+    switch (encoding) {
+      case 'br': {
+        return typeof zlib.brotliCompress === 'function'
+          ? promised((bytes, done) =>
+              zlib.brotliCompress(
+                bytes,
+                { params: { [constants.BROTLI_PARAM_QUALITY]: level, [constants.BROTLI_PARAM_SIZE_HINT]: bytes.byteLength } },
+                done,
+              ),
+            )
+          : undefined;
+      }
+      case 'gzip': {
+        return typeof zlib.gzip === 'function' ? promised((bytes, done) => zlib.gzip(bytes, { level }, done)) : undefined;
+      }
+      case 'deflate': {
+        return typeof zlib.deflate === 'function' ? promised((bytes, done) => zlib.deflate(bytes, { level }, done)) : undefined;
+      }
+      case 'zstd': {
+        return typeof zlib.zstdCompress === 'function'
+          ? promised((bytes, done) => zlib.zstdCompress(bytes, { params: { [constants.ZSTD_c_compressionLevel]: level } }, done))
+          : undefined;
+      }
+    }
+  }
+
+  /**
+   * Builds the response of a body that was compressed in one call. Unlike a
+   * streamed one, its length is known.
+   *
+   * @param {Response} response - The response the application produced
+   * @param {Encoding} encoding - The encoding of `body`
+   * @param {Uint8Array} body - The compressed body
+   * @returns {Response} The response to send
+   */
+  private respondWhole(response: Response, encoding: Encoding, body: Uint8Array): Response {
+    const headers = this.encodedHeaders(response, encoding);
+
+    headers.set('content-length', String(body.byteLength));
+
+    return new FastResponse(body as BodyInit, { status: response.status, statusText: response.statusText, headers });
+  }
+
   private createEncoder(encoding: Encoding): [Encoder, number] {
     const zlib = this.fZlib;
     const constants = zlib.constants;

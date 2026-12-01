@@ -27,6 +27,7 @@ import {
   type ConfigTypes,
 } from '../../src';
 import { ResponseCompressor } from '../../src/Services/Compression/ResponseCompressor';
+import { rememberBody } from '../../src/Utils/KnownBody';
 
 const LARGE = 'vercube compresses this line. '.repeat(200);
 const SMALL = 'tiny';
@@ -813,6 +814,142 @@ describe('response compression', () => {
 
       expect(response.headers.get('content-encoding')).toBe('gzip');
       await expect(response.arrayBuffer()).rejects.toThrow();
+    });
+  });
+
+  describe('a body the framework serialized', () => {
+    /** A response remembered the way the request handler remembers the ones it builds. */
+    const serialized = (text: string, headers: Record<string, string> = {}): { response: Response; asked: () => boolean } => {
+      const response = rememberBody(new Response(text, { headers: { 'content-type': 'application/json', ...headers } }), text);
+      const body = response.body;
+      let asked = false;
+
+      Object.defineProperty(response, 'body', {
+        get: (): ReadableStream<Uint8Array> | null => {
+          asked = true;
+
+          return body;
+        },
+      });
+
+      return { response, asked: () => asked };
+    };
+
+    let compressor: ResponseCompressor;
+
+    beforeAll(async () => {
+      compressor = (await ResponseCompressor.create(true))!;
+    });
+
+    it('is left as it is under the threshold, without being asked for its body', () => {
+      const { response, asked } = serialized(JSON.stringify({ message: 'Hello, World!' }));
+
+      expect(compressor.compress(request('/'), response)).toBe(response);
+      expect(asked()).toBe(false);
+      expect(response.headers.get('vary')).toBe('Accept-Encoding');
+      expect(response.headers.get('content-encoding')).toBeNull();
+    });
+
+    it.each(['br', 'gzip', 'deflate', 'zstd'])('is compressed with %s in one call and says how long it is', async (encoding) => {
+      const target = (await ResponseCompressor.create({ encodings: [encoding as never] }))!;
+      const text = JSON.stringify({ text: LARGE });
+      const { response, asked } = serialized(text);
+      const compressed = await target.compress(request('/', encoding), response);
+      const bytes = new Uint8Array(await compressed.arrayBuffer());
+
+      expect(asked()).toBe(false);
+      expect(compressed.headers.get('content-encoding')).toBe(encoding);
+      expect(compressed.headers.get('content-length')).toBe(String(bytes.byteLength));
+      expect(compressed.headers.get('vary')).toBe('Accept-Encoding');
+      expect(bytes.byteLength).toBeLessThan(text.length);
+      expect(decode(encoding, bytes)).toBe(text);
+    });
+
+    it('counts bytes, not characters, against the threshold', async () => {
+      // 600 characters of two bytes each: under 1024 as text, over it on the wire
+      const wide = serialized('ż'.repeat(600));
+      // 341 characters cannot reach 1024 bytes whatever they are, so they are not even encoded
+      const short = serialized('ż'.repeat(341));
+
+      expect((await compressor.compress(request('/'), wide.response)).headers.get('content-encoding')).toBe('gzip');
+      expect(compressor.compress(request('/'), short.response)).toBe(short.response);
+      // 500 one-byte characters could be 1500 bytes, are 500, and stay as they are
+      const narrow = serialized('a'.repeat(500));
+
+      expect(compressor.compress(request('/'), narrow.response)).toBe(narrow.response);
+    });
+
+    it('keeps the headers of the response, weakens a strong ETag and drops what described the old bytes', async () => {
+      const { response } = serialized(JSON.stringify({ text: LARGE }), {
+        etag: '"abc"',
+        vary: 'Origin',
+        'accept-ranges': 'bytes',
+        'x-kept': 'yes',
+      });
+      const compressed = await compressor.compress(request('/'), response);
+
+      expect(compressed.status).toBe(200);
+      expect(compressed.headers.get('etag')).toBe('W/"abc"');
+      expect(compressed.headers.get('vary')).toBe('Origin, Accept-Encoding');
+      expect(compressed.headers.get('accept-ranges')).toBeNull();
+      expect(compressed.headers.get('x-kept')).toBe('yes');
+      expect(compressed.headers.get('content-type')).toBe('application/json');
+    });
+
+    it('goes through the stream when it is too long to hold twice', async () => {
+      const text = JSON.stringify({ text: 'x'.repeat(1024 * 1024) });
+      const { response, asked } = serialized(text);
+      const compressed = await compressor.compress(request('/'), response);
+
+      expect(asked()).toBe(true);
+      expect(compressed.headers.get('content-encoding')).toBe('gzip');
+      // a stream does not know its length
+      expect(compressed.headers.get('content-length')).toBeNull();
+      expect(await read(compressed)).toBe(text);
+    });
+
+    it('is what a handler result and an error answer are', async () => {
+      const json = await app.fetch(request('/c/large'));
+
+      expect(json.headers.get('content-encoding')).toBe('gzip');
+      expect(Number(json.headers.get('content-length'))).toBeGreaterThan(0);
+      expect(JSON.parse(await read(json))).toEqual({ text: LARGE });
+
+      const small = await app.fetch(request('/c/small'));
+
+      expect(small.headers.get('content-encoding')).toBeNull();
+      expect(small.headers.get('vary')).toBe('Accept-Encoding');
+      expect(await small.json()).toEqual({ text: SMALL });
+
+      const failed = await app.fetch(request(`/c/${'missing'.repeat(200)}`));
+
+      expect(failed.status).toBe(404);
+      expect(failed.headers.get('content-encoding')).toBeNull();
+    });
+
+    it('answers with an error response when the compression fails', async () => {
+      const target = await createCompressionApp(true);
+      const broken = target.container.get(HttpServer) as unknown as { fCompressor: { wholeCompressor: () => unknown } };
+
+      vi.spyOn(broken.fCompressor, 'wholeCompressor').mockReturnValue(() => Promise.reject(new Error('zlib is gone')));
+
+      const response = await target.fetch(request('/c/large'));
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get('content-encoding')).toBeNull();
+    });
+
+    it('falls back to the stream on a runtime without the one-call function', async () => {
+      const target = (await ResponseCompressor.create(true))!;
+
+      vi.spyOn(target as unknown as { wholeCompressor: () => undefined }, 'wholeCompressor').mockReturnValue(undefined);
+
+      const text = JSON.stringify({ text: LARGE });
+      const compressed = await target.compress(request('/'), serialized(text).response);
+
+      expect(compressed.headers.get('content-encoding')).toBe('gzip');
+      expect(compressed.headers.get('content-length')).toBeNull();
+      expect(await read(compressed)).toBe(text);
     });
   });
 
