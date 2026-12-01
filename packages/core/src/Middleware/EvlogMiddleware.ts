@@ -1,5 +1,5 @@
 import { InjectOptional } from '@vercube/di';
-import { createMiddlewareLogger, extractSafeHeaders } from '@vercube/logger/toolkit';
+import { createMiddlewareLogger, extractSafeHeaders, extractSafeNodeHeaders } from '@vercube/logger/toolkit';
 import { BaseMiddleware } from '../Services/Middleware/BaseMiddleware';
 import { RequestContext } from '../Services/Router/RequestContext';
 import { TelemetryRegistry } from '../Services/Telemetry/TelemetryRegistry';
@@ -69,7 +69,7 @@ export class EvlogMiddleware extends BaseMiddleware<BaseEvlogOptions> {
       method: request.method,
       path: getRequestPathname(request),
       requestId: this.resolveRequestId(request),
-      headers: extractSafeHeaders(request.headers),
+      headers: lazyHeaders(request),
       ...options,
     });
 
@@ -106,3 +106,78 @@ export class EvlogMiddleware extends BaseMiddleware<BaseEvlogOptions> {
  * Request-scoped wide-event logger type, re-exported for handler ergonomics.
  */
 export type EvlogRequestLogger = RequestLogger;
+
+/** What Node, Bun and Deno call to print an object. */
+const INSPECT = Symbol.for('nodejs.util.inspect.custom');
+
+/** The header object Node parsed for a request, where the server exposes it. */
+interface NodeRequest extends Request {
+  runtime?: { node?: { req?: { headers?: Record<string, string | string[] | undefined> } } };
+}
+
+/**
+ * The safe headers of a request, worked out the first time something looks at
+ * them. The logger only hands them on to enrichers, drains and plugins, and
+ * most applications have none that reads them, so copying and filtering every
+ * header of every request is work nobody uses.
+ *
+ * What comes back is a proxy around an empty object. The first operation on
+ * it, a read, a write, a listing or a freeze, fills that object with the
+ * extracted headers, and every operation then runs on the object itself, so it
+ * reads, lists, spreads and turns into JSON like the extracted headers.
+ * `console.log()` and `util.inspect()` show the headers too. What looks past
+ * that, `console.dir()` or an inspection with `customInspect: false`, shows an
+ * empty proxy on Node until the headers were read.
+ *
+ * It stays a proxy, which `structuredClone()` and `postMessage()` refuse: a
+ * drain that hands the headers to a worker spreads them first.
+ *
+ * Until they are read the proxy holds on to where the headers come from, and a
+ * drain may keep its context for seconds before it sends a batch. So it holds
+ * the headers alone, never the request: on Node the header object the server
+ * parsed, which is also read without building a `Headers` from it.
+ *
+ * @param {Request} request - The request
+ * @returns {Record<string, string>} The safe headers, extracted on demand
+ */
+function lazyHeaders(request: Request): Record<string, string> {
+  let raw = (request as NodeRequest).runtime?.node?.req?.headers;
+  let headers = raw === undefined ? request.headers : undefined;
+
+  const fill = (target: Record<string | symbol, unknown>): Record<string, string> => {
+    if (raw !== undefined || headers !== undefined) {
+      // Extracted first: when that throws, nothing was written and the next
+      // operation tries again, instead of leaving the headers empty for good.
+      const safe = raw === undefined ? extractSafeHeaders(headers as Headers) : extractSafeNodeHeaders(raw);
+
+      delete target[INSPECT];
+      Object.assign(target, safe);
+      raw = undefined;
+      headers = undefined;
+    }
+
+    return target as Record<string, string>;
+  };
+
+  const target: Record<string | symbol, unknown> = {};
+
+  // Printing an object looks at it without asking the proxy, and would show
+  // an empty one. Hidden, and gone once the object is filled.
+  Object.defineProperty(target, INSPECT, {
+    value: () => ({ ...fill(target) }),
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+
+  return new Proxy(target, {
+    get: (object, key, receiver) => Reflect.get(fill(object), key, receiver),
+    has: (object, key) => Reflect.has(fill(object), key),
+    ownKeys: (object) => Reflect.ownKeys(fill(object)),
+    getOwnPropertyDescriptor: (object, key) => Reflect.getOwnPropertyDescriptor(fill(object), key),
+    set: (object, key, value, receiver) => Reflect.set(fill(object), key, value, receiver),
+    defineProperty: (object, key, descriptor) => Reflect.defineProperty(fill(object), key, descriptor),
+    deleteProperty: (object, key) => Reflect.deleteProperty(fill(object), key),
+    preventExtensions: (object) => Reflect.preventExtensions(fill(object)),
+  }) as Record<string, string>;
+}

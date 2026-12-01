@@ -7,11 +7,13 @@ import type { App } from '../../src/';
 const mocks = vi.hoisted(() => ({
   createMiddlewareLogger: vi.fn(),
   extractSafeHeaders: vi.fn(() => ({})),
+  extractSafeNodeHeaders: vi.fn(() => ({})),
 }));
 
 vi.mock('@vercube/logger/toolkit', () => ({
   createMiddlewareLogger: mocks.createMiddlewareLogger,
   extractSafeHeaders: mocks.extractSafeHeaders,
+  extractSafeNodeHeaders: mocks.extractSafeNodeHeaders,
 }));
 
 describe('EvlogMiddleware', () => {
