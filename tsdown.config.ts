@@ -21,6 +21,7 @@ export default defineConfig({
       ...builtinModules.map((m) => `node:${m}`),
       ...Object.keys(packageJson?.dependencies ?? {}),
       ...Object.keys(packageJson?.optionalDependencies ?? {}),
+      ...Object.keys(packageJson?.peerDependencies ?? {}),
     ],
     onlyBundle: false,
   },

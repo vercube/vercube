@@ -33,12 +33,22 @@
     "@vercube/logger": "workspace:*",
     "@vercube/telemetry": "workspace:*"
   },
-  "optionalDependencies": {
-    "@aws-sdk/client-s3": "3.1166.0",
-    "ioredis": "6.0.0"
+  "peerDependencies": {
+    "@aws-sdk/client-s3": "^3.0.0",
+    "ioredis": "^5.2.5 || ^6.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "ioredis": {
+      "optional": true
+    }
   },
   "devDependencies": {
-    "@vercube/core": "workspace:*"
+    "@aws-sdk/client-s3": "3.1166.0",
+    "@vercube/core": "workspace:*",
+    "ioredis": "6.0.0"
   },
   "publishConfig": {
     "access": "public"

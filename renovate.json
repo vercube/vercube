@@ -38,6 +38,13 @@
       "labels": ["dev-dependency"]
     },
     {
+      "description": "Peer dependencies – a new major widens the range instead of replacing it",
+      "matchDepTypes": ["peerDependencies"],
+      "rangeStrategy": "widen",
+      "commitMessagePrefix": "fix: ",
+      "labels": ["dependencies", "peer"]
+    },
+    {
       "description": "Lockfile maintenance",
       "matchUpdateTypes": ["lockFileMaintenance"],
       "groupName": "lockfile maintenance",

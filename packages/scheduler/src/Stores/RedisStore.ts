@@ -42,7 +42,7 @@ const NUMERIC_FIELDS = ['lastScheduledAt', 'lastStartedAt', 'lastFinishedAt'] as
  * lost. Every operation touches a single key, which keeps Redis Cluster working
  * without hash tags.
  *
- * Requires the optional `ioredis` dependency.
+ * Requires `ioredis`, an optional peer dependency: install it next to the module.
  *
  * @example
  * ```ts

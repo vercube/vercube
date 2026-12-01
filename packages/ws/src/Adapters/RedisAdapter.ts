@@ -108,7 +108,7 @@ export function decodeAdapterMessage(room: string, payload: Buffer): WebsocketTy
  * over Redis pub/sub, one channel per room (`<prefix>:room:<room>`), so an
  * instance only receives the rooms it has peers in.
  *
- * Requires the optional `ioredis` dependency.
+ * Requires `ioredis`, an optional peer dependency: install it next to the module.
  *
  * @example
  * ```ts

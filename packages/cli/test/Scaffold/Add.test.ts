@@ -45,12 +45,23 @@ const options = (root: string, overrides: Partial<AddOptions> = {}): AddOptions 
 describe('addModules', () => {
   it('should add a module with its answers from flags', async () => {
     const root = project();
-    const summary = await addModules(['queue'], options(root, { flags: { queue: 'rabbitmq' } }));
+    const summary = await addModules(['queue'], options(root, { flags: { queue: 'bullmq' } }));
 
     expect(summary.applied).toEqual(['queue']);
-    expect(readFileSync(join(root, 'vercube.config.ts'), 'utf8')).toContain('RabbitMQStrategy');
+    expect(readFileSync(join(root, 'vercube.config.ts'), 'utf8')).toContain('BullMQStrategy');
     // pnpm projects get the approvals for packages with install scripts
     expect(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')).toContain('msgpackr-extract: true');
+  });
+
+  it('should approve the build script of BullMQ only when BullMQ is the driver', async () => {
+    const root = project();
+
+    await addModules(['queue'], options(root, { flags: { queue: 'rabbitmq' } }));
+
+    expect(readFileSync(join(root, 'vercube.config.ts'), 'utf8')).toContain('RabbitMQStrategy');
+    expect(
+      existsSync(join(root, 'pnpm-workspace.yaml')) ? readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8') : '',
+    ).not.toContain('msgpackr-extract');
   });
 
   it('should ask what flags did not answer, in a terminal', async () => {

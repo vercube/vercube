@@ -57,7 +57,7 @@ const HOUSEKEEPING_INTERVAL = 10 * 60_000;
  * Expired claims are deleted every ten minutes, by whichever replicas happen to
  * run the cleanup.
  *
- * Requires the optional `pg` dependency.
+ * Requires `pg`, an optional peer dependency: install it next to the module.
  *
  * @example
  * ```ts
