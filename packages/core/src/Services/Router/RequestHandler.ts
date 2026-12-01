@@ -1168,9 +1168,17 @@ export class RequestHandler {
 
     const response = this.handleError(error);
 
-    return response instanceof Promise
-      ? response.then((settled) => mergeResponseHeaders(settled, state.response, false))
-      : mergeResponseHeaders(response, state.response, false);
+    // When no middleware asked for the headers of the intermediate response
+    // and no action set one, it has nothing the error response should carry.
+    // Looked at once the error handler is done, which may itself be handed
+    // the response. An answer the runtime marks as fetched still goes through
+    // the merge, which drops the encoding of its already decoded body.
+    const merge = (settled: Response): Response =>
+      isUntouched(state.response) && state.response.fixed === undefined && !isFetched(settled)
+        ? settled
+        : mergeResponseHeaders(settled, state.response, false);
+
+    return response instanceof Promise ? response.then(merge) : merge(response);
   }
 
   /**
@@ -1702,6 +1710,27 @@ function createPendingResponse(fixed?: RouterTypes.StaticResponse): Response {
  */
 function isUntouched(response: Response): response is Response & PendingResponse {
   return response instanceof PendingResponse && !response.touched;
+}
+
+/**
+ * Whether a response came from `fetch()`, where the runtime says so through
+ * its `type`: Node and Deno do, Bun does not. The same test the merge uses to
+ * decide about its cleanup. One built with the framework's own response class
+ * on Node did not, and is not asked: reading `type` there makes it build the
+ * native response it exists to avoid.
+ *
+ * @param {Response} response - The response
+ * @returns {boolean} True for a fetched response
+ */
+function isFetched(response: Response): boolean {
+  // By prototype, not `instanceof`: that class answers it for every native
+  // response too, a fetched one included. Where the class is the global
+  // `Response`, as on Bun and Deno, the prototype says nothing and `type` is cheap.
+  if ((FastResponse as unknown) !== globalThis.Response && Object.getPrototypeOf(response) === FastResponse.prototype) {
+    return false;
+  }
+
+  return response.type === 'basic' || response.type === 'cors';
 }
 
 /**
