@@ -5,8 +5,11 @@ const BODIES: WeakMap<Response, string> = new WeakMap();
 let tracking = false;
 
 /**
- * Turns remembering response bodies on. Called when response compression is
- * set up, so an application without it pays nothing.
+ * Turns remembering response bodies on. Called when a response compressor is
+ * created, so a process that never configured compression pays nothing. It is
+ * never turned off again: another application of the process may still
+ * compress, and what an application that stopped pays is one entry per
+ * response that dies with it.
  *
  * @returns {void}
  */
@@ -18,6 +21,10 @@ export function trackResponseBodies(): void {
  * Remembers the text a response was built from. A response made from a string
  * has no `Content-Length` header, and asking it for its body makes the runtime
  * build a stream: with the text at hand, its size is known without either.
+ *
+ * The text has to be the body, to the character: when the response is
+ * compressed, this text is what is sent, not the body. Build the response from
+ * the same variable that is handed here.
  *
  * @param {Response} response - The response
  * @param {string} text - The text it was built from

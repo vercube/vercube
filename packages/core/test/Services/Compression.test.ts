@@ -98,6 +98,12 @@ class CompressionController {
     return { text: LARGE };
   }
 
+  @Get('/ascii')
+  public ascii(): { text: string } {
+    // long enough that it could pass the threshold in the worst encoding, short enough that it does not
+    return { text: 'a'.repeat(600) };
+  }
+
   @Get('/rejected')
   public rejected(): never {
     throw new BadRequestError(LARGE);
@@ -988,11 +994,20 @@ describe('response compression', () => {
       expect(await read(response)).toContain(LARGE.slice(0, 60));
     });
 
+    it('is left alone when its bytes stay under the threshold although its characters might not have', async () => {
+      const response = await app.fetch(request('/c/ascii'));
+
+      expect(response.headers.get('content-encoding')).toBeNull();
+      expect(response.headers.get('vary')).toBe('Accept-Encoding');
+      expect(await response.json()).toEqual({ text: 'a'.repeat(600) });
+    });
+
     it('is sent empty when it is empty, even at a threshold of zero', async () => {
       const target = (await ResponseCompressor.create({ threshold: 0 }))!;
-      const { response } = serialized('');
+      const sent = await target.compress(request('/'), serialized('').response);
 
-      expect(target.compress(request('/'), response)).toBe(response);
+      expect(sent.headers.get('content-encoding')).toBeNull();
+      expect(await sent.text()).toBe('');
     });
 
     it('keeps the rule for streams when it is labelled an event stream', async () => {
