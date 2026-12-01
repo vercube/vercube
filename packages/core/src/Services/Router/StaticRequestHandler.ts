@@ -17,7 +17,7 @@ import type { Stats } from 'node:fs';
  * - Processing GET requests for static assets
  */
 
-/** How long the real path of a static directory is remembered, in milliseconds. */
+/** How long the real path of a static directory and the working directory are remembered, in milliseconds. */
 const ROOT_TTL = 1000;
 
 /** What is known about a served directory. */
@@ -56,6 +56,9 @@ export class StaticRequestHandler {
    */
   private fRoots: Map<string, StaticRoot> = new Map();
 
+  /** The served directories as absolute paths, see {@link StaticRequestHandler.absoluteRoots}. */
+  private fAbsolute: { roots: string[]; expires: number } | undefined;
+
   /**
    * Lists the encodings a client accepts for an `Accept-Encoding` header,
    * null while precompressed files are not served
@@ -84,6 +87,7 @@ export class StaticRequestHandler {
     // The default `public` merges into user dirs, so duplicates are common
     this.fDirs = [...new Set(options?.dirs ?? ([] as string[]))];
     this.fRoots.clear();
+    this.fAbsolute = undefined;
   }
 
   /**
@@ -111,15 +115,15 @@ export class StaticRequestHandler {
     const plain = !pathname.includes('%') && !pathname.includes('//') && !pathname.includes('\\');
     const single = this.fDirs.length === 1;
     const now = Date.now();
-    const cwd = process.cwd();
+    const roots = this.absoluteRoots(now);
 
-    for (const dir of this.fDirs) {
+    for (let index = 0; index < this.fDirs.length; index++) {
       // With several directories each one is only served under its own prefix
-      if (!single && plain && !isUnder(pathname, toPrefix(dir))) {
+      if (!single && plain && !isUnder(pathname, toPrefix(this.fDirs[index]))) {
         continue;
       }
 
-      const known = this.fRoots.get(join(cwd, dir));
+      const known = this.fRoots.get(roots[index]);
 
       if (known === undefined || known.expires <= now || known.exists !== false) {
         return true;
@@ -127,6 +131,26 @@ export class StaticRequestHandler {
     }
 
     return false;
+  }
+
+  /**
+   * The served directories as absolute paths. Asking for the working directory
+   * is a system call, and on Deno a slow one, so it is asked once per
+   * {@link ROOT_TTL} instead of once per request. A process that changes its
+   * directory is followed after that moment.
+   *
+   * @param {number} now - The current time
+   * @returns {string[]} One absolute path per served directory
+   * @private
+   */
+  private absoluteRoots(now: number): string[] {
+    if (this.fAbsolute === undefined || this.fAbsolute.expires <= now) {
+      const cwd = process.cwd();
+
+      this.fAbsolute = { roots: this.fDirs.map((dir) => join(cwd, dir)), expires: now + ROOT_TTL };
+    }
+
+    return this.fAbsolute.roots;
   }
 
   /**
@@ -198,24 +222,25 @@ export class StaticRequestHandler {
 
     // With several dirs each one is served only under its own mount prefix.
     // A single dir also answers without the prefix.
-    const candidates: Array<{ dir: string; relativePath: string }> = [];
+    // The same absolute roots `handles()` looks its answers up by.
+    const roots = this.absoluteRoots(Date.now());
+    const candidates: Array<{ root: string; relativePath: string }> = [];
 
-    for (const dir of dirs) {
+    for (const [index, dir] of dirs.entries()) {
       const prefix = toPrefix(dir);
 
       if (isUnder(path, prefix)) {
-        candidates.push({ dir, relativePath: path.slice(prefix.length) });
+        candidates.push({ root: roots[index], relativePath: path.slice(prefix.length) });
       }
     }
 
     const dotfiles = this.fOptions?.dotfiles ?? 'ignore';
 
     if (candidates.length === 0 && dirs.length === 1) {
-      candidates.push({ dir: dirs[0], relativePath: path });
+      candidates.push({ root: roots[0], relativePath: path });
     }
 
-    for (const { dir, relativePath } of candidates) {
-      const root = join(process.cwd(), dir);
+    for (const { root, relativePath } of candidates) {
       const fullPath = join(root, relativePath);
 
       // Never serve anything outside the static directory
