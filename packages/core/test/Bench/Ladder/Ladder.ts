@@ -55,6 +55,12 @@ export interface Rung {
    * under the title of a compressed rung.
    */
   encoding?: string;
+  /**
+   * A name the `Vary` header of the answer has to list. Tells a response that
+   * went through the compressor and was left as it is from one of a build
+   * without compression.
+   */
+  vary?: string;
 }
 
 const JSON_BODY = JSON.stringify({ name: 'ladder', age: 30 });
@@ -147,6 +153,7 @@ export const RUNGS: readonly Rung[] = [
   rung('zip-small', 'plain, compression on, under the threshold', '/plain', {
     variant: 'compressed',
     headers: { 'accept-encoding': ACCEPT_ENCODING },
+    vary: 'accept-encoding',
   }),
   rung('zip-gzip', '50 object JSON payload, gzip', '/list', {
     variant: 'compressed',
@@ -159,10 +166,11 @@ export const RUNGS: readonly Rung[] = [
     encoding: 'br',
   }),
   rung('default-plain', 'plain, default config', '/plain', { variant: 'default' }),
-  rung('default-browser', 'plain, default config, browser headers', '/plain', { variant: 'default', headers: BROWSER_HEADERS }),
-  rung('default-throw', 'handler throws NotFoundError, default config', '/throw', { variant: 'default', status: 404 }),
   post('default-body', '@Body, default config', '/json', { variant: 'default' }),
   rung('default-404', '404, default config', '/nope', { variant: 'default', status: 404 }),
+  // after the older rungs of the variant, which keep running in a process that served nothing else
+  rung('default-browser', 'plain, default config, browser headers', '/plain', { variant: 'default', headers: BROWSER_HEADERS }),
+  rung('default-throw', 'handler throws NotFoundError, default config', '/throw', { variant: 'default', status: 404 }),
 ];
 
 /**
@@ -286,7 +294,7 @@ export async function createLadderApp(core: Core, z: SchemaBuilder, options: Lad
   }));
 
   // Newer than the oldest build the ladder is pointed at: a build without them
-  // still starts, and their rungs are left out with `--rungs`.
+  // still starts, and the runner says which rungs it cannot answer.
 
   if (core.Cookie !== undefined) {
     route(controller, 'cookie', [Get('/cookie')], [core.Cookie('session')], (session: string) => ({ session }));

@@ -14,7 +14,12 @@ import { pathToFileURL } from 'node:url';
 
 const here = import.meta.dirname;
 const corePath = resolve(process.env.BENCH_CORE ?? resolve(here, '../../../dist/index.mjs'));
-const variant = ['default', 'compressed'].includes(process.env.BENCH_VARIANT ?? '') ? process.env.BENCH_VARIANT : 'bare';
+const variant = process.env.BENCH_VARIANT ?? 'bare';
+
+if (!['bare', 'default', 'compressed'].includes(variant)) {
+  // bare-error: a script, not the framework
+  throw new Error(`Unknown BENCH_VARIANT "${variant}"`);
+}
 const port = Number(process.env.BENCH_PORT ?? 3200);
 
 const globals = globalThis as { Bun?: unknown; Deno?: unknown };
