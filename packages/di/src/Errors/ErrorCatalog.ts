@@ -186,7 +186,10 @@ export function defineErrorCatalog<
           // its own, so the assignment adds it as an enumerable field, which is
           // what an error is answered and logged with. Only then is it
           // redefined: doing it to every error would cost V8 its fast properties.
-          if (Object.prototype.propertyIsEnumerable.call(error, 'stack')) {
+          // A class that pinned its own `stack` keeps it as it is.
+          const own = Object.getOwnPropertyDescriptor(error, 'stack');
+
+          if (own?.enumerable === true && own.configurable === true) {
             Object.defineProperty(error, 'stack', { enumerable: false });
           }
         }

@@ -212,7 +212,23 @@ describe('defineErrorCatalog()', () => {
     expect(JSON.stringify(error)).toBe('{"status":400}');
   });
 
-  it('names the error in the stack of a class that builds its own, as HttpError does', () => {
+  it('returns an error whose own stack cannot be redefined as it is', () => {
+    class PinnedError extends Error {
+      constructor(message: string) {
+        super(message);
+        Object.defineProperty(this, 'stack', { value: 'pinned', enumerable: true, writable: true, configurable: false });
+      }
+    }
+
+    const catalog = defineErrorCatalog('X', {
+      PINNED: { message: 'Pinned', why: 'w', fix: 'f', stack: false, create: (message) => new PinnedError(message) },
+    });
+
+    expect(() => catalog.PINNED()).not.toThrow();
+    expect(getErrorGuidance(catalog.PINNED())?.code).toBe('X_PINNED');
+  });
+
+  it('names the error in the stack of a class that builds its own stack', () => {
     class LateMessageError extends Error {
       public override name: string = 'LateMessageError';
 
