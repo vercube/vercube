@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@vercube/logger/toolkit', () => ({
   createMiddlewareLogger: () => ({ logger: {}, finish: mocks.finish, skipped: false }),
   extractSafeHeaders: () => ({}),
+  extractSafeNodeHeaders: () => ({}),
 }));
 
 class DenyMiddleware extends BaseMiddleware {

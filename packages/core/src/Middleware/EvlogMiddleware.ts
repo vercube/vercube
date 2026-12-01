@@ -1,5 +1,5 @@
 import { InjectOptional } from '@vercube/di';
-import { createMiddlewareLogger, extractSafeHeaders } from '@vercube/logger/toolkit';
+import { createMiddlewareLogger, extractSafeHeaders, extractSafeNodeHeaders } from '@vercube/logger/toolkit';
 import { BaseMiddleware } from '../Services/Middleware/BaseMiddleware';
 import { RequestContext } from '../Services/Router/RequestContext';
 import { TelemetryRegistry } from '../Services/Telemetry/TelemetryRegistry';
@@ -69,7 +69,7 @@ export class EvlogMiddleware extends BaseMiddleware<BaseEvlogOptions> {
       method: request.method,
       path: getRequestPathname(request),
       requestId: this.resolveRequestId(request),
-      headers: lazyHeaders(request.headers),
+      headers: lazyHeaders(request),
       ...options,
     });
 
@@ -110,6 +110,11 @@ export type EvlogRequestLogger = RequestLogger;
 /** What Node, Bun and Deno call to print an object. */
 const INSPECT = Symbol.for('nodejs.util.inspect.custom');
 
+/** The header object Node parsed for a request, where the server exposes it. */
+interface NodeRequest extends Request {
+  runtime?: { node?: { req?: { headers?: Record<string, string | string[] | undefined> } } };
+}
+
 /**
  * The safe headers of a request, worked out the first time something looks at
  * them. The logger only hands them on to enrichers, drains and plugins, and
@@ -119,27 +124,36 @@ const INSPECT = Symbol.for('nodejs.util.inspect.custom');
  * What comes back is a proxy around an empty object. The first operation on
  * it, a read, a write, a listing or a freeze, fills that object with the
  * extracted headers, and every operation then runs on the object itself, so it
- * reads, lists, spreads, prints and turns into JSON like the extracted headers.
+ * reads, lists, spreads and turns into JSON like the extracted headers.
+ * `console.log()` and `util.inspect()` show the headers too. What looks past
+ * that, `console.dir()` or an inspection with `customInspect: false`, shows an
+ * empty proxy on Node until the headers were read.
  *
  * It stays a proxy, which `structuredClone()` and `postMessage()` refuse: a
  * drain that hands the headers to a worker spreads them first.
  *
- * @param {Headers} headers - The request headers
+ * Until they are read the proxy holds on to where the headers come from, and a
+ * drain may keep its context for seconds before it sends a batch. So it holds
+ * the headers alone, never the request: on Node the header object the server
+ * parsed, which is also read without building a `Headers` from it.
+ *
+ * @param {Request} request - The request
  * @returns {Record<string, string>} The safe headers, extracted on demand
  */
-function lazyHeaders(headers: Headers): Record<string, string> {
-  // let go of once read, so a drain that keeps its context does not keep the request
-  let source: Headers | undefined = headers;
+function lazyHeaders(request: Request): Record<string, string> {
+  let raw = (request as NodeRequest).runtime?.node?.req?.headers;
+  let headers = raw === undefined ? request.headers : undefined;
 
   const fill = (target: Record<string | symbol, unknown>): Record<string, string> => {
-    if (source !== undefined) {
+    if (raw !== undefined || headers !== undefined) {
       // Extracted first: when that throws, nothing was written and the next
       // operation tries again, instead of leaving the headers empty for good.
-      const safe = extractSafeHeaders(source);
+      const safe = raw === undefined ? extractSafeHeaders(headers as Headers) : extractSafeNodeHeaders(raw);
 
       delete target[INSPECT];
       Object.assign(target, safe);
-      source = undefined;
+      raw = undefined;
+      headers = undefined;
     }
 
     return target as Record<string, string>;

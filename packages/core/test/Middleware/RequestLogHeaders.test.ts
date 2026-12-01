@@ -110,6 +110,8 @@ describe('headers of the request log', () => {
       },
     });
 
+    // evlog swallows what a drain throws, so a freeze that failed left nothing behind
+    expect(frozen).toBeDefined();
     expect(Object.isFrozen(frozen)).toBe(true);
     expect({ ...frozen }).toEqual({ 'user-agent': 'vitest', accept: 'application/json', 'x-request-id': 'req-1' });
   });
@@ -138,6 +140,84 @@ describe('headers of the request log', () => {
     );
 
     expect(read).toEqual(['unreadable', 'application/json']);
+  });
+
+  it('applies a delete or a definition that comes before any read', async () => {
+    const seen: Array<Record<string, string>> = [];
+
+    await log({
+      enrich: (context: { headers: Record<string, string> }) => {
+        delete context.headers.accept;
+      },
+      drain: (context: { headers: Record<string, string> }) => {
+        seen.push({ ...context.headers });
+      },
+    });
+
+    await log({
+      enrich: (context: { headers: Record<string, string> }) => {
+        Object.defineProperty(context.headers, 'x-tenant', { value: 'acme', enumerable: true });
+      },
+      drain: (context: { headers: Record<string, string> }) => {
+        seen.push({ ...context.headers });
+      },
+    });
+
+    expect(seen).toEqual([
+      { 'user-agent': 'vitest', 'x-request-id': 'req-1' },
+      { 'user-agent': 'vitest', accept: 'application/json', 'x-request-id': 'req-1', 'x-tenant': 'acme' },
+    ]);
+  });
+
+  it('is left with its headers and nothing else once read', async () => {
+    let symbols: symbol[] | undefined;
+    let before: symbol[] | undefined;
+
+    await log({
+      drain: (context: { headers: Record<string, string> }) => {
+        // listing the symbols is a read like any other
+        before = Object.getOwnPropertySymbols(context.headers);
+        void context.headers.accept;
+        symbols = Object.getOwnPropertySymbols(context.headers);
+      },
+    });
+
+    expect(before).toEqual([]);
+    expect(symbols).toEqual([]);
+  });
+
+  it('reads the header object Node parsed instead of the Headers of the request', async () => {
+    const incoming = request();
+    let seen: Record<string, string> | undefined;
+
+    // what srvx puts on a request it built from a Node one
+    Object.defineProperty(incoming, 'runtime', {
+      value: {
+        node: {
+          req: {
+            headers: {
+              'user-agent': 'node',
+              authorization: 'Bearer secret',
+              cookie: 'session=secret',
+              'x-forwarded-for': ['10.0.0.1', '10.0.0.2'],
+            },
+          },
+        },
+      },
+    });
+
+    await log(
+      {
+        requestId: 'req-2',
+        drain: (context: { headers: Record<string, string> }) => {
+          seen = { ...context.headers };
+        },
+      },
+      incoming,
+    );
+
+    // the values of the Node object, not those of the `Headers` the request was built with
+    expect(seen).toEqual({ 'user-agent': 'node', 'x-forwarded-for': '10.0.0.1, 10.0.0.2' });
   });
 
   it('does not walk the headers of a request nobody asks about', async () => {
