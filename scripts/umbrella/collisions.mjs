@@ -1,31 +1,39 @@
 #!/usr/bin/env node
-// Spike for the `vercube` umbrella package (#1488).
+// The collision check of the root entry of the `vercube` umbrella package (#1488).
 //
 // Lists every name that more than one of the packages merged into the root
-// entry of `vercube` exports. `export *` from two modules that export the same
-// name does not throw: the name is silently left out (unless both sides are the
-// same binding), so a collision has to be found before the entry is written.
+// entry exports. `export *` from two modules that export the same name does not
+// throw: the name is silently left out (unless both sides are the same
+// binding), so a collision has to be found before it ships.
 //
 // Values come from the runtime exports of the built packages, types from the
 // export lists of their built declarations (TypeScript 7 has no JavaScript API
 // to ask). A collision is "same binding" when the values are identical objects
-// or when the declarations re-export the name from the same place; only the
-// others need a decision.
+// or when the declarations re-export the name from the same place. The others
+// are real, and each has to be resolved by an explicit re-export listed in
+// ROOT_EXPLICIT (exports.mjs), which the generator writes into the root entry.
+//
+// Exits 1 on a real collision that is not resolved, on an entry of
+// ROOT_EXPLICIT that resolves nothing any more, and on a declaration file the
+// check cannot read completely. The test suite runs it.
 //
 //   pnpm build
 //   node scripts/umbrella/collisions.mjs
-//   node scripts/umbrella/collisions.mjs core di logger client   # another set
+//   node scripts/umbrella/collisions.mjs core di           # another set, report only
 //   node scripts/umbrella/collisions.mjs --json
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { ROOT, ROOT_EXPLICIT } from './exports.mjs';
 
 const repo = resolve(import.meta.dirname, '../..');
 const args = process.argv.slice(2);
 const json = args.includes('--json');
 const names = args.filter((arg) => !arg.startsWith('--'));
-const dirs = names.length > 0 ? names : ['core', 'di', 'logger'];
+// the explicit list belongs to the root entry: another set is only reported
+const isRoot = names.length === 0;
+const dirs = isRoot ? ROOT.map((name) => name.replace('@vercube/', '')) : names;
 
 /**
  * The root entry of a workspace package: its name, runtime file and declaration file.
@@ -150,21 +158,31 @@ for (const name of [...allNames].toSorted()) {
   });
   const sameType = origins.every((origin) => origin === origins[0]);
 
+  const sameBinding = sameValue && sameType;
+  const winner = isRoot ? ROOT_EXPLICIT[name] : undefined;
+
   collisions.push({
     name,
     packages: owners.map((pkg) => pkg.name),
     kind: kindOf(valueOwners.length, owners.length),
-    sameBinding: sameValue && sameType,
+    sameBinding,
+    // the package the root entry re-exports the name from, when the collision is real and decided
+    resolvedBy: !sameBinding && owners.some((pkg) => pkg.name === winner) ? winner : undefined,
     origins: [...new Set(origins)],
   });
 }
+
+const open = collisions.filter((collision) => !collision.sameBinding && !collision.resolvedBy);
+const resolved = collisions.filter((collision) => collision.resolvedBy);
+// an explicit re-export that no real collision asks for: the list has to stay the list of decisions
+const stale = isRoot ? Object.keys(ROOT_EXPLICIT).filter((name) => !resolved.some((collision) => collision.name === name)) : [];
 
 const unresolved = packages
   .filter((pkg) => pkg.unresolved.length > 0)
   .map((pkg) => ({ package: pkg.name, from: pkg.unresolved }));
 
 if (json) {
-  console.log(JSON.stringify({ packages: packages.map((pkg) => pkg.name), collisions, unresolved }, null, 2));
+  console.log(JSON.stringify({ packages: packages.map((pkg) => pkg.name), collisions, stale, unresolved }, null, 2));
 } else {
   console.log(`Root entry candidates: ${packages.map((pkg) => pkg.name).join(', ')}\n`);
 
@@ -173,20 +191,33 @@ if (json) {
   }
 
   for (const [title, list] of [
-    ['Real collisions (different bindings, `export *` would drop or mistype the name)', collisions.filter((c) => !c.sameBinding)],
+    ['Real collisions without an explicit re-export (`export *` drops or mistypes the name)', open],
+    ['Real collisions resolved by an explicit re-export', resolved],
     ['Same binding exported by more than one package (harmless with `export *`)', collisions.filter((c) => c.sameBinding)],
   ]) {
     console.log(`\n${title}: ${list.length}`);
 
     for (const collision of list) {
       console.log(`  ${collision.name}  [${collision.kind}]  ${collision.packages.join(', ')}`);
-      console.log(`      from ${collision.origins.join('  vs  ')}`);
+      console.log(
+        `      from ${collision.origins.join('  vs  ')}${collision.resolvedBy ? `, taken from ${collision.resolvedBy}` : ''}`,
+      );
     }
+  }
+
+  for (const name of stale) {
+    console.log(
+      `\n! ${name} is in ROOT_EXPLICIT but is not a real collision any more: remove it from scripts/umbrella/exports.mjs`,
+    );
   }
 
   for (const entry of unresolved) {
     console.log(`\n! ${entry.package} has \`export * from\` ${entry.from.join(', ')} in its declarations: names not followed`);
   }
+
+  if (open.length > 0) {
+    console.log('\nDecide which package wins each open name and add it to ROOT_EXPLICIT in scripts/umbrella/exports.mjs.');
+  }
 }
 
-process.exitCode = collisions.some((collision) => !collision.sameBinding) ? 1 : 0;
+process.exitCode = open.length + stale.length + unresolved.length > 0 ? 1 : 0;

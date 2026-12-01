@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-// Spike for the `vercube` umbrella package (#1488).
-//
-// Generates the list of subpath exports `vercube` would mirror, from the
-// `exports` fields of the workspace packages. Mapping rule:
+// The list of subpath exports the `vercube` umbrella package mirrors (#1488),
+// derived from the `exports` fields of the workspace packages. Mapping rule:
 // `@vercube/<name>` -> `vercube/<name>`, and a subpath keeps its tail
 // (`@vercube/queue/testing` -> `vercube/queue/testing`).
 //
@@ -14,7 +12,7 @@
 //
 // The root entry (`vercube`) is the merge of ROOT below and is not in the list
 // as a mirror; the packages merged into it also keep their own subpath.
-// Nothing is written: step 2 of the issue turns this into the generator.
+// Nothing is written here: generate.mjs turns the list into files.
 //
 //   node scripts/umbrella/exports.mjs
 //   node scripts/umbrella/exports.mjs --json
@@ -23,71 +21,115 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const repo = resolve(import.meta.dirname, '../..');
-const json = process.argv.includes('--json');
+export const REPO = resolve(import.meta.dirname, '../..');
 
-// merged into the root entry (open question 1 of the issue)
+// the umbrella package itself: never mirrored into itself
+export const UMBRELLA = 'vercube';
+
+// merged into the root entry
 export const ROOT = ['@vercube/core', '@vercube/di', '@vercube/logger'];
 
-// not mirrored, per the issue: they stay as they are
-export const EXCLUDED = { 'create-vercube': 'own binary, not a module', '@vercube/scan': 'internal build helper' };
+// Names that more than one package of ROOT exports as different bindings.
+// `export *` silently leaves such a name out, so the root entry names the
+// package that wins. collisions.mjs fails on a collision that is not listed.
+export const ROOT_EXPLICIT = {
+  // di's (the framework's own, also re-exported by core) against evlog's
+  // (re-exported by logger, still reachable as `vercube/logger`)
+  defineErrorCatalog: '@vercube/di',
+};
 
-// mirrored only if open question 3 of the issue is answered with yes
-export const UNDECIDED = {
-  '@vercube/devkit': 'open question 3',
-  '@vercube/cli/toolkit': 'open question 3',
-  '@vercube/cli/recipe': 'open question 3',
+// Not mirrored. A key is a package (all of its exports) or one export.
+export const EXCLUDED = {
+  'create-vercube': 'own binary, not a module',
+  '@vercube/scan': 'internal build helper',
+  '@vercube/devkit': 'build tooling for plugin authors, stays under its scoped name',
+  '@vercube/cli/toolkit': 'build tooling for plugin authors, stays under its scoped name',
+  '@vercube/cli/recipe': 'build tooling for plugin authors, stays under its scoped name',
+};
+
+// Dependencies of the umbrella that have no mirrored export, with the reason.
+export const WITHOUT_ENTRY = {
+  // its root export is its binary and its other exports are excluded above
+  '@vercube/cli': 'provides the `vercube` command',
 };
 
 /**
- * Every export of every public workspace package, with what `vercube` does with it.
+ * The file an export points to at run time. Only the two shapes the workspace
+ * uses are understood: a string, or flat conditions with `import` or `default`.
+ * Anything else throws, so a new shape cannot be mirrored wrongly by accident.
  */
-export function collectExports() {
+function runtimeTarget(source, target) {
+  if (typeof target === 'string') {
+    return target;
+  }
+
+  const file = target && typeof target === 'object' ? (target.import ?? target.default) : undefined;
+
+  if (typeof file !== 'string') {
+    throw new TypeError(`${source}: the umbrella generator does not understand this export target: ${JSON.stringify(target)}`);
+  }
+
+  return file;
+}
+
+/**
+ * Every export of every public workspace package, with what `vercube` does with it.
+ *
+ * @param repo the workspace root (another one than this repository only in the tests)
+ */
+export function collectExports(repo = REPO) {
   const entries = [];
 
   for (const dir of readdirSync(join(repo, 'packages')).toSorted()) {
-    const file = join(repo, 'packages', dir, 'package.json');
+    const manifest = join(repo, 'packages', dir, 'package.json');
 
-    if (!existsSync(file)) {
+    if (!existsSync(manifest)) {
       continue;
     }
 
-    const pkg = JSON.parse(readFileSync(file, 'utf8'));
+    const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
 
-    if (pkg.private) {
+    if (pkg.name === UMBRELLA || pkg.private) {
       continue;
     }
 
     if (EXCLUDED[pkg.name]) {
-      entries.push({ source: pkg.name, status: 'excluded', reason: EXCLUDED[pkg.name] });
+      entries.push({ source: pkg.name, package: pkg.name, status: 'excluded', reason: EXCLUDED[pkg.name] });
       continue;
     }
+
+    if (!pkg.name.startsWith('@vercube/')) {
+      throw new TypeError(
+        `${pkg.name}: not a @vercube/* package. Mirror it by hand or add it to EXCLUDED in ${import.meta.filename}`,
+      );
+    }
+
+    const bins = new Set(Object.values(typeof pkg.bin === 'string' ? { bin: pkg.bin } : (pkg.bin ?? {})).map((bin) => join(bin)));
 
     for (const [subpath, target] of Object.entries(pkg.exports ?? {})) {
       if (subpath === './package.json') {
         continue;
       }
 
+      if (subpath.includes('*')) {
+        throw new TypeError(`${pkg.name}: the umbrella generator does not understand the pattern export "${subpath}"`);
+      }
+
       const tail = subpath === '.' ? '' : subpath.slice(1);
       const source = `${pkg.name}${tail}`;
-      const bins = Object.values(typeof pkg.bin === 'string' ? { bin: pkg.bin } : (pkg.bin ?? {}));
-      const isBin = bins.some(
-        (bin) => join(bin) === join(typeof target === 'string' ? target : (target.import ?? target.default)),
-      );
-      const reason = isBin ? 'the binary of the package, runs on import' : (UNDECIDED[source] ?? UNDECIDED[pkg.name]);
-      const runtime = join(repo, 'packages', dir, typeof target === 'string' ? target : (target.import ?? target.default));
+      const file = runtimeTarget(source, target);
+      const reason = bins.has(join(file)) ? 'the binary of the package, runs on import' : EXCLUDED[source];
+      const runtime = join(repo, 'packages', dir, file);
       const code = existsSync(runtime) ? readFileSync(runtime, 'utf8') : null;
 
       entries.push({
         source,
         subpath: `./${pkg.name.replace('@vercube/', '')}${tail}`,
-        specifier: source.replace('@vercube/', 'vercube/'),
+        specifier: source.replace('@vercube/', `${UMBRELLA}/`),
         package: pkg.name,
-        // a string target has no `types` condition: TypeScript finds the sibling .d.mts
-        conditions: typeof target === 'string' ? ['default'] : Object.keys(target),
         // null when the package is not built
         hasDefault: code === null ? null : /^export\s+default\b|^export\s*\{[^}]*\bas\s+default\b[^}]*\}/m.test(code),
-        status: (isBin && 'excluded') || (reason && 'undecided') || 'mirrored',
+        status: reason ? 'excluded' : 'mirrored',
         reason,
       });
     }
@@ -99,15 +141,14 @@ export function collectExports() {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const entries = collectExports();
 
-  if (json) {
-    console.log(JSON.stringify({ root: ROOT, entries }, null, 2));
+  if (process.argv.includes('--json')) {
+    console.log(JSON.stringify({ root: ROOT, explicit: ROOT_EXPLICIT, entries }, null, 2));
   } else {
     const mirrored = entries.filter((entry) => entry.status === 'mirrored');
-    const undecided = entries.filter((entry) => entry.status === 'undecided');
     const excluded = entries.filter((entry) => entry.status === 'excluded');
     const width = Math.max(...entries.map((entry) => (entry.specifier ?? entry.source).length));
 
-    console.log(`vercube  <-  ${ROOT.join(' + ')}  (root entry, merged)\n`);
+    console.log(`${UMBRELLA}  <-  ${ROOT.join(' + ')}  (root entry, merged)\n`);
     console.log(`Mirrored subpaths: ${mirrored.length}`);
 
     for (const entry of mirrored) {
@@ -116,12 +157,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
     if (entries.some((entry) => entry.hasDefault === null)) {
       console.log('\n! some packages are not built: default exports were not detected, run `pnpm build` first');
-    }
-
-    console.log(`\nUndecided (mirrored only if the maintainer says so): ${undecided.length}`);
-
-    for (const entry of undecided) {
-      console.log(`  ${entry.specifier.padEnd(width)}  <-  ${entry.source}  (${entry.reason})`);
     }
 
     console.log(`\nNot mirrored: ${excluded.length}`);

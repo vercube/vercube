@@ -1,0 +1,138 @@
+{
+  "name": "vercube",
+  "version": "1.5.1",
+  "private": true,
+  "description": "The Vercube framework in one package: every module as a subpath",
+  "packageManager": "pnpm@12.14.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vercube/vercube.git",
+    "directory": "packages/vercube"
+  },
+  "license": "MIT",
+  "sideEffects": false,
+  "type": "module",
+  "main": "./dist/index.mjs",
+  "module": "./dist/index.mjs",
+  "exports": {
+    ".": "./dist/index.mjs",
+    "./auth": "./dist/auth.mjs",
+    "./cache": "./dist/cache.mjs",
+    "./client": "./dist/client.mjs",
+    "./core": "./dist/core.mjs",
+    "./devtools": "./dist/devtools.mjs",
+    "./di": "./dist/di.mjs",
+    "./logger": "./dist/logger.mjs",
+    "./logger/toolkit": "./dist/logger/toolkit.mjs",
+    "./logger/otlp": "./dist/logger/otlp.mjs",
+    "./nitro": "./dist/nitro.mjs",
+    "./nitro/runtime/handler": "./dist/nitro/runtime/handler.mjs",
+    "./queue": "./dist/queue.mjs",
+    "./queue/strategies/MemoryStrategy": "./dist/queue/strategies/MemoryStrategy.mjs",
+    "./queue/strategies/BullMQStrategy": "./dist/queue/strategies/BullMQStrategy.mjs",
+    "./queue/strategies/RabbitMQStrategy": "./dist/queue/strategies/RabbitMQStrategy.mjs",
+    "./queue/strategies/KafkaStrategy": "./dist/queue/strategies/KafkaStrategy.mjs",
+    "./queue/testing": "./dist/queue/testing.mjs",
+    "./ratelimit": "./dist/ratelimit.mjs",
+    "./ratelimit/testing": "./dist/ratelimit/testing.mjs",
+    "./scheduler": "./dist/scheduler.mjs",
+    "./scheduler/stores/MemoryStore": "./dist/scheduler/stores/MemoryStore.mjs",
+    "./scheduler/stores/RedisStore": "./dist/scheduler/stores/RedisStore.mjs",
+    "./scheduler/stores/PostgresStore": "./dist/scheduler/stores/PostgresStore.mjs",
+    "./scheduler/cli": "./dist/scheduler/cli.mjs",
+    "./scheduler/testing": "./dist/scheduler/testing.mjs",
+    "./schema": "./dist/schema.mjs",
+    "./serverless": "./dist/serverless.mjs",
+    "./serverless/aws-lambda": "./dist/serverless/aws-lambda.mjs",
+    "./serverless/azure-functions": "./dist/serverless/azure-functions.mjs",
+    "./serverless/cloudflare": "./dist/serverless/cloudflare.mjs",
+    "./serverless/netlify": "./dist/serverless/netlify.mjs",
+    "./storage": "./dist/storage.mjs",
+    "./storage/drivers/MemoryStorage": "./dist/storage/drivers/MemoryStorage.mjs",
+    "./storage/drivers/RedisStorage": "./dist/storage/drivers/RedisStorage.mjs",
+    "./storage/drivers/S3Storage": "./dist/storage/drivers/S3Storage.mjs",
+    "./telemetry": "./dist/telemetry.mjs",
+    "./telemetry/api": "./dist/telemetry/api.mjs",
+    "./telemetry/attributes": "./dist/telemetry/attributes.mjs",
+    "./telemetry/instrument": "./dist/telemetry/instrument.mjs",
+    "./telemetry/otlp": "./dist/telemetry/otlp.mjs",
+    "./telemetry/sdk": "./dist/telemetry/sdk.mjs",
+    "./telemetry/testing": "./dist/telemetry/testing.mjs",
+    "./testing": "./dist/testing.mjs",
+    "./testing/auth": "./dist/testing/auth.mjs",
+    "./testing/telemetry": "./dist/testing/telemetry.mjs",
+    "./testing/ws": "./dist/testing/ws.mjs",
+    "./vite": "./dist/vite.mjs",
+    "./vite/runtime/dev-worker": "./dist/vite/runtime/dev-worker.mjs",
+    "./ws": "./dist/ws.mjs",
+    "./ws/adapters/RedisAdapter": "./dist/ws/adapters/RedisAdapter.mjs",
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.mts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "keywords": [
+    "vercube",
+    "framework",
+    "server",
+    "typescript",
+    "decorators",
+    "dependency-injection"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/umbrella/generate.mjs --check && tsdown --config tsdown.config.ts --config-loader=unrun",
+    "generate": "node ../../scripts/umbrella/generate.mjs"
+  },
+  "dependencies": {
+    "@vercube/auth": "workspace:*",
+    "@vercube/cache": "workspace:*",
+    "@vercube/client": "workspace:*",
+    "@vercube/core": "workspace:*",
+    "@vercube/devtools": "workspace:*",
+    "@vercube/di": "workspace:*",
+    "@vercube/logger": "workspace:*",
+    "@vercube/queue": "workspace:*",
+    "@vercube/ratelimit": "workspace:*",
+    "@vercube/scheduler": "workspace:*",
+    "@vercube/serverless": "workspace:*",
+    "@vercube/storage": "workspace:*",
+    "@vercube/telemetry": "workspace:*",
+    "@vercube/ws": "workspace:*"
+  },
+  "devDependencies": {
+    "@vercube/nitro": "workspace:*",
+    "@vercube/schema": "workspace:*",
+    "@vercube/testing": "workspace:*",
+    "@vercube/vite": "workspace:*",
+    "rolldown": "catalog:"
+  },
+  "peerDependencies": {
+    "@vercube/cli": "workspace:^",
+    "@vercube/nitro": "workspace:^",
+    "@vercube/schema": "workspace:^",
+    "@vercube/testing": "workspace:^",
+    "@vercube/vite": "workspace:^"
+  },
+  "peerDependenciesMeta": {
+    "@vercube/cli": {
+      "optional": true
+    },
+    "@vercube/nitro": {
+      "optional": true
+    },
+    "@vercube/schema": {
+      "optional": true
+    },
+    "@vercube/testing": {
+      "optional": true
+    },
+    "@vercube/vite": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

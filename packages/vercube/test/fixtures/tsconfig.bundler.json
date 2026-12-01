@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "experimentalDecorators": true,
+    "lib": ["ESNext", "DOM"],
+    "types": []
+  },
+  "include": ["Types.ts", "TypesPeers.ts", "App.ts"]
+}
