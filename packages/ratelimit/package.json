@@ -1,6 +1,6 @@
 {
   "name": "@vercube/ratelimit",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Rate limiting module for Vercube framework",
   "packageManager": "pnpm@12.14.0",
   "repository": {

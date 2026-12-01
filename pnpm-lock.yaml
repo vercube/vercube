@@ -1094,6 +1094,9 @@ importers:
       '@vercube/telemetry':
         specifier: workspace:*
         version: link:../telemetry
+      '@vercube/ws':
+        specifier: workspace:*
+        version: link:../ws
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -1146,6 +1149,9 @@ importers:
       crossws:
         specifier: 0.4.17
         version: 0.4.17(srvx@1.0.8)
+      rou3:
+        specifier: 1.0.0
+        version: 1.0.0
       srvx:
         specifier: 'catalog:'
         version: 1.0.8
@@ -1153,6 +1159,10 @@ importers:
       zod:
         specifier: 'catalog:'
         version: 4.6.7
+    optionalDependencies:
+      ioredis:
+        specifier: 6.0.0
+        version: 6.0.0(supports-color@11.0.0)
 
   playground:
     dependencies:
@@ -12956,6 +12966,18 @@ snapshots:
       standard-as-callback: 2.1.0
     transitivePeerDependencies:
       - supports-color
+
+  ioredis@6.0.0(supports-color@11.0.0):
+    dependencies:
+      '@ioredis/commands': 2.0.0
+      cluster-key-slot: 1.1.1
+      debug: 4.4.3(supports-color@11.0.0)
+      denque: 2.1.0
+      redis-errors: 1.2.0
+      standard-as-callback: 2.1.0
+    transitivePeerDependencies:
+      - supports-color
+    optional: true
 
   ipaddr.js@1.9.1: {}
 
