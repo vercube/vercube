@@ -9,6 +9,8 @@ on:
     paths:
       - 'packages/**'
       - 'scripts/create-smoke.mjs'
+      - 'scripts/umbrella/**'
+      - 'tsdown.config.ts'
       - '.github/workflows/create-app.yml'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -18,6 +20,8 @@ on:
     paths:
       - 'packages/**'
       - 'scripts/create-smoke.mjs'
+      - 'scripts/umbrella/**'
+      - 'tsdown.config.ts'
       - '.github/workflows/create-app.yml'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -94,3 +98,32 @@ jobs:
 
       - name: Create, build and boot
         run: node scripts/create-smoke.mjs --template ${{ matrix.template }} --template-dir .template ${{ matrix.args }}
+
+  # The `vercube` umbrella package the way it is published: packed, installed
+  # with pnpm and with npm, linted (publint, arethetypeswrong) and run on Node,
+  # Bun and Deno (see scripts/umbrella/smoke.mjs). The fast checks of the
+  # package are in the unit tests.
+  umbrella:
+    name: umbrella package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: denoland/setup-deno@v2
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm build
+
+      - name: Pack, install and run
+        run: node scripts/umbrella/smoke.mjs --runtimes node,bun,deno

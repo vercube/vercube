@@ -37,6 +37,10 @@ export default defineConfig({
         // the devtools UI is a browser bundle inlined into a string at build
         // time; node coverage cannot say anything useful about it
         'packages/devtools/ui/**',
+        // the umbrella package is one-line re-exports written by
+        // scripts/umbrella/generate.mjs; its tests run them in plain Node
+        // processes, which v8 coverage of the test process does not see
+        'packages/vercube/src/**',
       ],
     },
   },
