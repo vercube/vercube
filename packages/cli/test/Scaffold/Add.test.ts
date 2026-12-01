@@ -191,6 +191,46 @@ describe('addModules', () => {
     await expect(addModules(['schema'], options(root))).rejects.toThrow('uses @vercube/core 1.3.3, this CLI is 1.5.0');
   });
 
+  it('should refuse a project that pins vercube to another version', async () => {
+    const root = project({ 'package.json': JSON.stringify({ dependencies: { vercube: '1.3.3' } }) });
+
+    await expect(addModules(['schema'], options(root))).rejects.toThrow('uses vercube 1.3.3, this CLI is 1.5.0');
+  });
+
+  it('should add a module to a project that only depends on vercube, at the version of vercube', async () => {
+    // before: "package.json does not depend on @vercube/core", so nothing could be added to such a project
+    const root = project({
+      'package.json': JSON.stringify({
+        name: 'app',
+        dependencies: { vercube: '^1.5.0' },
+        devDependencies: { '@vercube/cli': '^1.5.0' },
+      }),
+      'vercube.config.ts': "import { defineConfig } from 'vercube';\n\nexport default defineConfig({});\n",
+      'src/boot/Container.ts':
+        "import { Container } from 'vercube';\n\nexport function useContainer(container: Container): void {}\n",
+      // resolved to a newer release than the CLI that runs (1.5.0)
+      'node_modules/vercube/package.json': JSON.stringify({
+        name: 'vercube',
+        version: '1.5.1',
+        dependencies: { '@vercube/core': '1.5.1', '@vercube/di': '1.5.1', '@vercube/queue': '1.5.1' },
+      }),
+    });
+    const summary = await addModules(['queue'], options(root, { flags: { queue: 'memory' } }));
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+
+    expect(summary.applied).toEqual(['queue']);
+    // the module and what the files of the recipe import, all at the version vercube brings them at
+    expect(pkg.dependencies).toEqual({
+      '@vercube/core': '1.5.1',
+      '@vercube/di': '1.5.1',
+      '@vercube/queue': '1.5.1',
+      vercube: '^1.5.0',
+    });
+    expect(summary.dependencies.toSorted()).toEqual(['@vercube/core', '@vercube/di', '@vercube/queue']);
+    // what the recipe writes is unchanged: scoped imports
+    expect(readFileSync(join(root, 'vercube.config.ts'), 'utf8')).toContain("from '@vercube/queue'");
+  });
+
   it('should refuse an @/ alias that does not point at src/', async () => {
     const root = project({ 'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['./lib/*'] } } }) });
 

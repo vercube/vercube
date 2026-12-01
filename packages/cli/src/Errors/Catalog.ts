@@ -116,10 +116,10 @@ export const CliErrors = defineErrorCatalog(
       fix: 'As the author of the package, export the recipe as the default: `export default defineRecipe({ ... })`, with `defineRecipe` imported from `@vercube/cli/recipe`.',
     },
     VERSION_MISMATCH: {
-      message: ({ core, version }: { core: string; version: string }) =>
-        `The project uses @vercube/core ${core}, this CLI is ${version}. Run the project's own CLI (\`npx vercube add\`), or upgrade every @vercube package to ${version} first.`,
-      why: 'The project pins another version of `@vercube/core` than the CLI that is running. A recipe writes code for the version of the CLI, which may not exist in the version the project uses.',
-      fix: 'Run the CLI installed in the project, `npx vercube add`, or bring every `@vercube/*` package of the project to the version of this CLI first.',
+      message: ({ name, pinned, version }: { name: string; pinned: string; version: string }) =>
+        `The project uses ${name} ${pinned}, this CLI is ${version}. Run the project's own CLI (\`npx vercube add\`), or upgrade every Vercube package to ${version} first.`,
+      why: 'The project pins another version of `@vercube/core`, or of `vercube`, than the CLI that is running. A recipe writes code for the version of the CLI, which may not exist in the version the project uses.',
+      fix: 'Run the CLI installed in the project, `npx vercube add`, or bring `vercube` and every `@vercube/*` package of the project to the version of this CLI first.',
     },
     ALIAS_TARGET_UNSUPPORTED: {
       message: ({ target }: { target: string }) =>
@@ -139,8 +139,9 @@ export const CliErrors = defineErrorCatalog(
       fix: 'Run the command in the root of the project, or point at it: `vercube add queue --cwd path/to/project`.',
     },
     NOT_A_VERCUBE_PROJECT: {
-      message: ({ file }: { file: string }) => `${file} does not depend on @vercube/core. Run this in a Vercube project.`,
-      why: 'The `package.json` of the application lists `@vercube/core` neither in `dependencies` nor in `devDependencies`. A recipe must not wire Vercube into a package that is something else.',
+      message: ({ file }: { file: string }) =>
+        `${file} depends on neither vercube nor @vercube/core. Run this in a Vercube project.`,
+      why: 'The `package.json` of the application lists neither `vercube` nor `@vercube/core` in `dependencies` or `devDependencies`. A recipe must not wire Vercube into a package that is something else.',
       fix: 'Run the command in a Vercube project, or point at one with `--cwd`. Create a new project with `vercube init my-app`.',
     },
     PATH_OUTSIDE_APP: {

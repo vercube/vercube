@@ -46,8 +46,134 @@ describe('Project', () => {
 
   it('should refuse a package that is not a Vercube app', () => {
     expect(() => project({ 'package.json': JSON.stringify({ name: 'other', dependencies: { express: '^5.0.0' } }) })).toThrow(
-      'package.json does not depend on @vercube/core',
+      'package.json depends on neither vercube nor @vercube/core',
     );
+  });
+
+  describe('in an application that depends on vercube', () => {
+    /** The api template, moved to `vercube`: one dependency, and its imports. */
+    const umbrella = (dependencies: Record<string, string>, installed?: Record<string, unknown>): Project =>
+      project({
+        'package.json': JSON.stringify({ name: 'app', dependencies }),
+        'vercube.config.ts': "import { defineConfig } from 'vercube';\n\nexport default defineConfig({});\n",
+        'src/boot/Container.ts':
+          "import FooController from '@/controller/FooController';\nimport { Container } from 'vercube';\n\nexport function useContainer(container: Container): void {\n  container.bind(FooController);\n}\n",
+        'src/controller/FooController.ts':
+          "import { Controller } from 'vercube';\n\n@Controller('/api/foo')\nexport default class FooController {}\n",
+        'node_modules/vercube/package.json': installed ? JSON.stringify({ name: 'vercube', ...installed }) : null,
+      });
+    const BRINGS = { '@vercube/core': '1.6.1', '@vercube/di': '1.6.1', '@vercube/queue': '1.6.1' };
+    const dependencies = (app: Project): Record<string, string> => JSON.parse(read(app, 'package.json')).dependencies;
+
+    it('should take it for a Vercube application, without @vercube/core', () => {
+      expect(umbrella({ vercube: '^1.6.0' }).layout).toBe('api');
+    });
+
+    it('should pin a module vercube brings to the version vercube is installed at, not to the version of the CLI', () => {
+      // the CLI is an optional peer with a range: 1.5.0 here, next to a vercube resolved to 1.6.1
+      const app = umbrella({ vercube: '^1.6.0' }, { version: '1.6.1', dependencies: BRINGS });
+
+      expect(app.version).toBe('1.6.1');
+
+      app.addDependencies({ '@vercube/queue': 'latest', bullmq: '^6.0.0' });
+
+      // one version of queue in the project, so one copy of core and di under it
+      expect(dependencies(app)).toEqual({ '@vercube/queue': '1.6.1', bullmq: '^6.0.0', vercube: '^1.6.0' });
+    });
+
+    it('should pin an optional peer of vercube to the same version', () => {
+      const app = umbrella({ vercube: '^1.6.0' }, { version: '1.6.1', dependencies: BRINGS });
+
+      app.addDependencies({ '@vercube/testing': 'latest' }, { dev: true });
+
+      expect(JSON.parse(read(app, 'package.json')).devDependencies).toEqual({ '@vercube/testing': '1.6.1' });
+    });
+
+    it('should follow the range of vercube while it is not installed, and the CLI for a path or a link', () => {
+      const ranged = umbrella({ vercube: '^1.6.0' });
+      const linked = umbrella({ vercube: 'workspace:*' });
+
+      ranged.addDependencies({ '@vercube/queue': 'latest' });
+      linked.addDependencies({ '@vercube/queue': 'latest' });
+
+      // the same range resolves to the same release: the packages are published together
+      expect(dependencies(ranged)['@vercube/queue']).toBe('^1.6.0');
+      expect(dependencies(linked)['@vercube/queue']).toBe('1.5.0');
+    });
+
+    it('should list the scoped packages a recipe imports, which the application cannot see through vercube', () => {
+      const app = umbrella({ vercube: '^1.6.0' }, { version: '1.6.1', dependencies: BRINGS });
+
+      // what the queue recipe does: its controller imports core and di, its config edit imports core
+      app.addDependencies({ '@vercube/queue': 'latest' });
+      app.createFile(
+        'src/controller/JobsController.ts',
+        "import { Controller } from '@vercube/core';\nimport { Inject } from '@vercube/di';\nimport type { QueueTypes } from '@vercube/queue';\n",
+      );
+      app.addPlugin({ name: 'QueuePlugin', from: '@vercube/queue', options: '{ strategies: [] }' });
+
+      expect(read(app, 'vercube.config.ts')).toContain("from '@vercube/core'");
+      expect(dependencies(app)).toEqual({
+        '@vercube/core': '1.6.1',
+        '@vercube/di': '1.6.1',
+        '@vercube/queue': '1.6.1',
+        vercube: '^1.6.0',
+      });
+      expect(app.summary.dependencies).toEqual(['@vercube/queue', '@vercube/core', '@vercube/di']);
+    });
+
+    it('should leave an optional peer a file imports to the recipe that adds it', () => {
+      const app = umbrella({ vercube: '^1.6.0' }, { version: '1.6.1', dependencies: BRINGS });
+
+      app.createFile(
+        'test/Foo.test.ts',
+        "import { createTestApp } from '@vercube/testing';\ndeclare module '@vercube/core' {}\n",
+      );
+      app.addDependencies({ '@vercube/testing': 'latest' }, { dev: true });
+
+      const pkg = JSON.parse(read(app, 'package.json'));
+
+      // testing stays a devDependency: listing it from the import would have made it a runtime one
+      expect(pkg.dependencies).toEqual({ '@vercube/core': '1.6.1', vercube: '^1.6.0' });
+      expect(pkg.devDependencies).toEqual({ '@vercube/testing': '1.6.1' });
+    });
+
+    it('should list nothing for a file that imports the framework as vercube, or is not code', () => {
+      const app = umbrella({ vercube: '^1.6.0' }, { version: '1.6.1', dependencies: BRINGS });
+
+      app.createFile(
+        'src/services/Mailer.ts',
+        "import { Injectable } from 'vercube';\nimport { QueueManager } from 'vercube/queue';\n",
+      );
+      app.createFile('README.md', "Import it from '@vercube/core'.\n");
+
+      expect(dependencies(app)).toEqual({ vercube: '^1.6.0' });
+    });
+
+    it('should put package.json back when a recipe is rolled back', () => {
+      const app = umbrella({ vercube: '^1.6.0' }, { version: '1.6.1', dependencies: BRINGS });
+      const before = read(app, 'package.json');
+
+      app.createFile('src/controller/JobsController.ts', "import { Controller } from '@vercube/core';\n");
+      expect(read(app, 'package.json')).not.toBe(before);
+
+      expect(app.rollback()).toEqual([]);
+      expect(read(app, 'package.json')).toBe(before);
+    });
+  });
+
+  it('should keep the version of the CLI and add nothing on its own in a project of scoped packages', () => {
+    const api = project({ 'node_modules/vercube/package.json': JSON.stringify({ name: 'vercube', version: '9.9.9' }) });
+
+    expect(api.version).toBe('1.5.0');
+
+    api.createFile('src/services/Logs.ts', "import { Logger } from '@vercube/logger';\n");
+    api.addDependencies({ '@vercube/queue': 'latest' });
+
+    const pkg = JSON.parse(read(api, 'package.json'));
+
+    expect(pkg.dependencies['@vercube/queue']).toBe('1.5.0');
+    expect(pkg.dependencies['@vercube/logger']).toBeUndefined();
   });
 
   it('should refuse a file outside the application', () => {

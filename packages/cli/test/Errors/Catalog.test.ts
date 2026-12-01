@@ -75,7 +75,7 @@ describe('the errors of the CLI', () => {
 
     const foreign = thrown(() => new Project(template({ 'package.json': '{ "name": "other" }' }), { version: '1.0.0' }));
 
-    expect(foreign.message).toBe('package.json does not depend on @vercube/core. Run this in a Vercube project.');
+    expect(foreign.message).toBe('package.json depends on neither vercube nor @vercube/core. Run this in a Vercube project.');
     expect(getErrorGuidance(foreign)?.code).toBe('VERCUBE_CLI_NOT_A_VERCUBE_PROJECT');
   });
 

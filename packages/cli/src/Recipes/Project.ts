@@ -27,6 +27,18 @@ const FULLSTACK_APP_DIR = 'apps/api';
 /** Where a fullstack template keeps the web app. */
 const FULLSTACK_WEB_DIR = 'apps/web';
 
+/** The unscoped package that brings the modules of the framework as its dependencies. */
+const UMBRELLA = 'vercube';
+
+/** A file whose imports a recipe may have written. */
+const CODE_FILE = /\.[cm]?[jt]sx?$/;
+
+/** A `@vercube/<module>` named by an import, an export, a dynamic import or a `declare module`. */
+const SCOPED_IMPORT = /\b(?:from|import|module)\s*\(?\s*['"](@vercube\/[\w.-]+)/g;
+
+/** A version or a range of the registry, as opposed to a path, a link or a URL. */
+const REGISTRY_RANGE = /^(?:[\^~]?\d|[<>=*]|latest$|next$)/;
+
 /**
  * A project recipes are applied to: the files of a fresh template, or of an
  * existing application for `vercube add`.
@@ -46,8 +58,17 @@ export class Project {
   /** The web application of a fullstack project, null otherwise. */
   public readonly webDir: string | null;
 
-  /** The version `@vercube/*` packages are pinned to. */
+  /**
+   * The version `@vercube/*` packages are pinned to: the version of the CLI,
+   * or what the application's `vercube` is at when it depends on that package.
+   */
   public readonly version: string;
+
+  /**
+   * Set when the application depends on `vercube`: the `@vercube/*` packages it
+   * brings as its dependencies, `null` while it is not installed.
+   */
+  private readonly fUmbrella: { brings: Set<string> | null } | null;
 
   /** What changed, for the summary. */
   private readonly fSummary: Omit<RecipeTypes.Summary, 'applied' | 'implied'> = {
@@ -65,13 +86,12 @@ export class Project {
   /**
    * @param {string} root - The project root
    * @param {object} options - Project settings
-   * @param {string} options.version - The version `@vercube/*` packages are pinned to
+   * @param {string} options.version - The version `@vercube/*` packages are pinned to, unless the application depends on `vercube`
    * @param {string} [options.appDir] - The application, when it is not where the templates put it, such as `services/api` of a workspace
    * @throws {RecipeError} When the directory holds no Vercube application
    */
   constructor(root: string, options: { version: string; appDir?: string }) {
     this.root = root;
-    this.version = options.version;
 
     if (options.appDir) {
       this.appDir = options.appDir;
@@ -92,9 +112,24 @@ export class Project {
       Record<string, string> | undefined
     >;
 
-    if (!pkg.dependencies?.['@vercube/core'] && !pkg.devDependencies?.['@vercube/core']) {
+    const umbrella = pkg.dependencies?.[UMBRELLA] ?? pkg.devDependencies?.[UMBRELLA];
+
+    if (!umbrella && !pkg.dependencies?.['@vercube/core'] && !pkg.devDependencies?.['@vercube/core']) {
       throw CliErrors.NOT_A_VERCUBE_PROJECT({ file: relative(root, join(this.appDir, 'package.json')) });
     }
+
+    // `vercube` pins every module to its own version. A module a recipe adds
+    // next to it at the version of the CLI would be a second copy of that
+    // module, and of core and di with it, whenever the two versions differ.
+    // So the packages follow `vercube`: the version that is installed, or, before
+    // the first install, the range the application asks of `vercube` itself.
+    const installed = umbrella ? installedManifest(this.appDir, UMBRELLA) : null;
+
+    this.fUmbrella = umbrella
+      ? { brings: installed ? new Set(Object.keys((installed.dependencies as Record<string, string> | undefined) ?? {})) : null }
+      : null;
+    this.version =
+      (installed?.version as string | undefined) ?? (umbrella && REGISTRY_RANGE.test(umbrella) ? umbrella : options.version);
   }
 
   /**
@@ -168,6 +203,11 @@ export class Project {
   /**
    * Adds dependencies to the application's package.json, leaving the ones it
    * already has. `@vercube/*` packages are pinned to {@link Project.version}.
+   *
+   * In an application that depends on `vercube` a module that package already
+   * brings is still listed, at the same version: the recipes import it by its
+   * scoped name, which a strict layout (pnpm) only resolves for a package the
+   * application lists itself. The same version is one copy on disk.
    *
    * @param {RecipeTypes.Dependencies} dependencies - Name to version range
    * @param {object} [options] - Where to add them
@@ -707,6 +747,34 @@ export class Project {
   }
 
   /**
+   * Lists, in an application that depends on `vercube`, the `@vercube/*`
+   * packages a written file imports and `vercube` brings, at its version.
+   *
+   * The templates of scoped projects list core and di, so a recipe only adds
+   * its own module and imports the rest freely. An application that installs
+   * `vercube` alone lists none of them, and under a strict layout (pnpm) an
+   * import of `@vercube/core` from its own files does not resolve. Until the
+   * recipes write `vercube/<module>` imports for such an application, what
+   * they import is made a dependency of its own.
+   *
+   * An optional peer of `vercube` (schema, testing) is left to its recipe,
+   * which knows whether it belongs in `devDependencies`.
+   *
+   * @param {string} code - The content of the file
+   * @returns {void}
+   */
+  private listScopedImports(code: string): void {
+    const brings = this.fUmbrella?.brings;
+    const names = new Set([...code.matchAll(SCOPED_IMPORT)].map((match) => match[1]));
+    // not installed: what it brings is unknown, so everything a file imports is listed
+    const missing = [...names].filter((name) => brings?.has(name) ?? true);
+
+    if (missing.length > 0) {
+      this.addDependencies(Object.fromEntries(missing.map((name) => [name, 'latest'])));
+    }
+  }
+
+  /**
    * Writes a file and records it for the summary. Unchanged content is not
    * written.
    *
@@ -734,6 +802,32 @@ export class Project {
 
     if (!this.fSummary.created.includes(file) && !list.includes(file)) {
       list.push(file);
+    }
+
+    if (this.fUmbrella && CODE_FILE.test(path)) {
+      this.listScopedImports(content);
+    }
+  }
+}
+
+/**
+ * Reads the `package.json` of an installed package, found the way Node finds
+ * it: through the `node_modules` of each directory up from the application.
+ *
+ * @param {string} from - The directory to start in
+ * @param {string} name - The package name
+ * @returns {Record<string, unknown> | null} The manifest, null when the package is not installed
+ */
+function installedManifest(from: string, name: string): Record<string, unknown> | null {
+  for (let dir = from; ; dir = dirname(dir)) {
+    const file = join(dir, 'node_modules', name, 'package.json');
+
+    if (existsSync(file)) {
+      return JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    }
+
+    if (dirname(dir) === dir) {
+      return null;
     }
   }
 }

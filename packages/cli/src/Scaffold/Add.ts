@@ -410,6 +410,9 @@ export function projectPackageManager(root: string): string {
  * a module of this version next to a core of another would run two copies of
  * core. A range (\`^1.4.0\`, \`latest\`) is left to the package manager.
  *
+ * A project that depends on \`vercube\` is held to the same rule by the pin of
+ * that package, which is the version of every module it brings.
+ *
  * @param {Project} project - The project
  * @param {string} version - The CLI's version
  * @returns {void}
@@ -417,9 +420,12 @@ export function projectPackageManager(root: string): string {
  */
 function assertVersion(project: Project, version: string): void {
   const pkg = JSON.parse(project.read('package.json') ?? '{}') as Record<string, Record<string, string> | undefined>;
-  const core = pkg.dependencies?.['@vercube/core'] ?? pkg.devDependencies?.['@vercube/core'];
 
-  if (core && /^\d+\.\d+\.\d+/.test(core) && core !== version) {
-    throw CliErrors.VERSION_MISMATCH({ core, version });
+  for (const name of ['@vercube/core', 'vercube']) {
+    const pinned = pkg.dependencies?.[name] ?? pkg.devDependencies?.[name];
+
+    if (pinned && /^\d+\.\d+\.\d+/.test(pinned) && pinned !== version) {
+      throw CliErrors.VERSION_MISMATCH({ name, pinned, version });
+    }
   }
 }

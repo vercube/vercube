@@ -144,7 +144,8 @@ function positionalModules(argv: string[], first: string | undefined): string[] 
 }
 
 /**
- * Whether a directory is a Vercube application: its package.json depends on core.
+ * Whether a directory is a Vercube application: its package.json depends on
+ * core, or on `vercube`, which brings it.
  *
  * @param {string} dir - The directory
  * @returns {boolean} True when it is
@@ -158,5 +159,5 @@ function isVercubeApp(dir: string): boolean {
 
   const pkg = JSON.parse(readFileSync(path, 'utf8')) as Record<string, Record<string, string> | undefined>;
 
-  return Boolean(pkg.dependencies?.['@vercube/core'] ?? pkg.devDependencies?.['@vercube/core']);
+  return ['@vercube/core', 'vercube'].some((name) => Boolean(pkg.dependencies?.[name] ?? pkg.devDependencies?.[name]));
 }
