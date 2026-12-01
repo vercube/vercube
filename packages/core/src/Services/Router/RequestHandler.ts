@@ -1712,9 +1712,6 @@ function isUntouched(response: Response): response is Response & PendingResponse
   return response instanceof PendingResponse && !response.touched;
 }
 
-/** Whether `FastResponse` is a class of its own, as on Node, and not the global `Response`. */
-const LAZY_RESPONSE = (FastResponse as unknown) !== globalThis.Response;
-
 /**
  * Whether a response came from `fetch()`. One built with the framework's own
  * response class on Node did not, and is not asked: reading `type` there makes
@@ -1725,8 +1722,9 @@ const LAZY_RESPONSE = (FastResponse as unknown) !== globalThis.Response;
  */
 function isFetched(response: Response): boolean {
   // By prototype, not `instanceof`: that class answers it for every native
-  // response too, a fetched one included.
-  if (LAZY_RESPONSE && Object.getPrototypeOf(response) === FastResponse.prototype) {
+  // response too, a fetched one included. Where the class is the global
+  // `Response`, as on Bun and Deno, the prototype says nothing and `type` is cheap.
+  if ((FastResponse as unknown) !== globalThis.Response && Object.getPrototypeOf(response) === FastResponse.prototype) {
     return false;
   }
 
