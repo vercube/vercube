@@ -56,6 +56,9 @@ export class StaticRequestHandler {
    */
   private fRoots: Map<string, StaticRoot> = new Map();
 
+  /** The served directories as absolute paths, see {@link StaticRequestHandler.absoluteRoots}. */
+  private fAbsolute: { roots: string[]; expires: number } | undefined;
+
   /**
    * Lists the encodings a client accepts for an `Accept-Encoding` header,
    * null while precompressed files are not served
@@ -84,6 +87,7 @@ export class StaticRequestHandler {
     // The default `public` merges into user dirs, so duplicates are common
     this.fDirs = [...new Set(options?.dirs ?? ([] as string[]))];
     this.fRoots.clear();
+    this.fAbsolute = undefined;
   }
 
   /**
@@ -111,15 +115,15 @@ export class StaticRequestHandler {
     const plain = !pathname.includes('%') && !pathname.includes('//') && !pathname.includes('\\');
     const single = this.fDirs.length === 1;
     const now = Date.now();
-    const cwd = process.cwd();
+    const roots = this.absoluteRoots(now);
 
-    for (const dir of this.fDirs) {
+    for (let index = 0; index < this.fDirs.length; index++) {
       // With several directories each one is only served under its own prefix
-      if (!single && plain && !isUnder(pathname, toPrefix(dir))) {
+      if (!single && plain && !isUnder(pathname, toPrefix(this.fDirs[index]))) {
         continue;
       }
 
-      const known = this.fRoots.get(join(cwd, dir));
+      const known = this.fRoots.get(roots[index]);
 
       if (known === undefined || known.expires <= now || known.exists !== false) {
         return true;
@@ -140,6 +144,24 @@ export class StaticRequestHandler {
    * @returns {Promise<string | null>} Its real path, or null when it does not exist
    * @private
    */
+  /**
+   * The served directories as absolute paths. Asking for the working directory
+   * is a system call, and on Deno a slow one, so it is asked once per
+   * {@link ROOT_TTL} instead of once per request.
+   *
+   * @param {number} now - The current time
+   * @returns {string[]} One absolute path per served directory
+   */
+  private absoluteRoots(now: number): string[] {
+    if (this.fAbsolute === undefined || this.fAbsolute.expires <= now) {
+      const cwd = process.cwd();
+
+      this.fAbsolute = { roots: this.fDirs.map((dir) => join(cwd, dir)), expires: now + ROOT_TTL };
+    }
+
+    return this.fAbsolute.roots;
+  }
+
   private realRoot(root: string): Promise<string | null> {
     const now = Date.now();
     const known = this.fRoots.get(root);

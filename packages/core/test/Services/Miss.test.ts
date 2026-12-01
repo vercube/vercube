@@ -182,6 +182,38 @@ describe('requests no route matches', () => {
     }
   });
 
+  it('asks for the working directory once a moment, not once per request', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+
+    const cwd = vi.spyOn(process, 'cwd');
+
+    try {
+      const app = await createMissApp();
+      const handler = app.container.get(StaticRequestHandler);
+
+      cwd.mockClear();
+
+      for (let request = 0; request < 50; request++) {
+        handler.handles(new Request('http://localhost/nope'));
+      }
+
+      expect(cwd).toHaveBeenCalledTimes(1);
+
+      // a process that changed its directory is followed after the same moment
+      vi.advanceTimersByTime(1001);
+      handler.handles(new Request('http://localhost/nope'));
+      expect(cwd).toHaveBeenCalledTimes(2);
+
+      // and served directories that changed are resolved again at once
+      handler.initialize({ dirs: ['assets'] });
+      handler.handles(new Request('http://localhost/assets/app.js'));
+      expect(cwd).toHaveBeenCalledTimes(3);
+    } finally {
+      cwd.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('collects the routed methods once per route table', async () => {
     const app = await createMissApp();
     const router = app.container.get(Router);
