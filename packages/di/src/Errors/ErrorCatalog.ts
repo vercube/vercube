@@ -179,8 +179,17 @@ export function defineErrorCatalog<
         // What is left of the trace is its first line. A class that builds its
         // own stack, or sets its message after `super()`, would leave a bare
         // "Error" there, and that line is what a log shows.
+        //
+        // Defined, not assigned: JavaScriptCore gives an error created without
+        // frames no `stack` of its own, and an assignment would add it as an
+        // enumerable field, which is what an error is answered and logged with.
         if (Object.isExtensible(error)) {
-          error.stack = `${error.name}: ${error.message}`;
+          Object.defineProperty(error, 'stack', {
+            value: `${error.name}: ${error.message}`,
+            enumerable: false,
+            writable: true,
+            configurable: true,
+          });
         }
       } else {
         error = build(text, params);
