@@ -134,23 +134,14 @@ export class StaticRequestHandler {
   }
 
   /**
-   * Resolves the real path of a static directory, remembered for a moment.
-   *
-   * Every unmatched request asks for it, and it rarely changes: without the
-   * memory a miss cost a `realpath` of the directory each time, and a directory
-   * that does not exist failed that call on every 404.
-   *
-   * @param {string} root - The directory
-   * @returns {Promise<string | null>} Its real path, or null when it does not exist
-   * @private
-   */
-  /**
    * The served directories as absolute paths. Asking for the working directory
    * is a system call, and on Deno a slow one, so it is asked once per
-   * {@link ROOT_TTL} instead of once per request.
+   * {@link ROOT_TTL} instead of once per request. A process that changes its
+   * directory is followed after that moment, on both paths at once.
    *
    * @param {number} now - The current time
    * @returns {string[]} One absolute path per served directory
+   * @private
    */
   private absoluteRoots(now: number): string[] {
     if (this.fAbsolute === undefined || this.fAbsolute.expires <= now) {
@@ -162,6 +153,17 @@ export class StaticRequestHandler {
     return this.fAbsolute.roots;
   }
 
+  /**
+   * Resolves the real path of a static directory, remembered for a moment.
+   *
+   * Every unmatched request asks for it, and it rarely changes: without the
+   * memory a miss cost a `realpath` of the directory each time, and a directory
+   * that does not exist failed that call on every 404.
+   *
+   * @param {string} root - The directory
+   * @returns {Promise<string | null>} Its real path, or null when it does not exist
+   * @private
+   */
   private realRoot(root: string): Promise<string | null> {
     const now = Date.now();
     const known = this.fRoots.get(root);
@@ -220,24 +222,25 @@ export class StaticRequestHandler {
 
     // With several dirs each one is served only under its own mount prefix.
     // A single dir also answers without the prefix.
-    const candidates: Array<{ dir: string; relativePath: string }> = [];
+    // The same absolute roots `handles()` looks its answers up by.
+    const roots = this.absoluteRoots(Date.now());
+    const candidates: Array<{ root: string; relativePath: string }> = [];
 
-    for (const dir of dirs) {
+    for (const [index, dir] of dirs.entries()) {
       const prefix = toPrefix(dir);
 
       if (isUnder(path, prefix)) {
-        candidates.push({ dir, relativePath: path.slice(prefix.length) });
+        candidates.push({ root: roots[index], relativePath: path.slice(prefix.length) });
       }
     }
 
     const dotfiles = this.fOptions?.dotfiles ?? 'ignore';
 
     if (candidates.length === 0 && dirs.length === 1) {
-      candidates.push({ dir: dirs[0], relativePath: path });
+      candidates.push({ root: roots[0], relativePath: path });
     }
 
-    for (const { dir, relativePath } of candidates) {
-      const root = join(process.cwd(), dir);
+    for (const { root, relativePath } of candidates) {
       const fullPath = join(root, relativePath);
 
       // Never serve anything outside the static directory

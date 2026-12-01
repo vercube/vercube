@@ -199,6 +199,10 @@ describe('requests no route matches', () => {
 
       expect(cwd).toHaveBeenCalledTimes(1);
 
+      // the slow path, which looks on disk, takes the same roots
+      await handler.handleRequest(new Request('http://localhost/nope'));
+      expect(cwd).toHaveBeenCalledTimes(1);
+
       // a process that changed its directory is followed after the same moment
       vi.advanceTimersByTime(1001);
       handler.handles(new Request('http://localhost/nope'));
