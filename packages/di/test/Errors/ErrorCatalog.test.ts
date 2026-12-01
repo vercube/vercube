@@ -190,7 +190,7 @@ describe('defineErrorCatalog()', () => {
     expect(new Error('after').stack!.split('\n').length).toBeGreaterThan(1);
   });
 
-  it('names the error in the stack of a class that builds its own, as HttpError does', () => {
+  it('names the error in the stack of a class that builds its own stack', () => {
     class LateMessageError extends Error {
       public override name: string = 'LateMessageError';
 
