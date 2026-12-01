@@ -78,7 +78,7 @@ Importing the subpath of a peer that is not installed fails with an error that n
 
 All packages are released together under one version. Keep `vercube` and any `@vercube/*` package you install yourself on the same version: two versions mean two copies of the container, and a class registered in one is not found in the other.
 
-`@vercube/devkit`, `@vercube/scan` and the `toolkit` and `recipe` entries of `@vercube/cli` are tools for plugin authors and keep their scoped names.
+`@vercube/devkit` and the `toolkit` and `recipe` entries of `@vercube/cli` are tools for plugin authors and keep their scoped names. `@vercube/scan` is an internal build helper and is not mirrored.
 
 ## 📜 License
 

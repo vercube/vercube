@@ -73,6 +73,35 @@ function runtimeTarget(source, target) {
 }
 
 /**
+ * Whether a built module has a default export, in any of the forms a bundler
+ * writes one: `export default`, `export { x as default }`, a re-exported
+ * `export { default } from` and `export * as default from`. `export *` does
+ * not carry a default export, so the generator has to add it by name.
+ *
+ * Read from the text, so the manifest can be generated without running the
+ * packages, and only at the start of a line: a bundler writes top-level
+ * statements there, while code a module keeps in a template string is
+ * indented. The parity test imports every entry and catches a wrong guess.
+ *
+ * @param code the built module
+ */
+export function hasDefaultExport(code) {
+  if (/^export\s+default\b/m.test(code) || /^export\s*\*\s*as\s+default\b/m.test(code)) {
+    return true;
+  }
+
+  // `export { a, b as default }` and `export { default } from`, but not
+  // `export { default as b } from`, which exports the name `b`
+  for (const [, names] of code.matchAll(/^export\s*\{([^}]*)\}/gm)) {
+    if (names.split(',').some((name) => /^\s*default\s*$/.test(name) || /\bas\s+default\s*$/.test(name))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * Every export of every public workspace package, with what `vercube` does with it.
  *
  * @param repo the workspace root (another one than this repository only in the tests)
@@ -104,9 +133,16 @@ export function collectExports(repo = REPO) {
       );
     }
 
+    // A package without an exports map would be left out without a word.
+    if (pkg.exports === null || typeof pkg.exports !== 'object' || Array.isArray(pkg.exports) || !('.' in pkg.exports)) {
+      throw new TypeError(
+        `${pkg.name}: the umbrella generator needs an "exports" object with a "." entry. Add one, or add the package to EXCLUDED in ${import.meta.filename}`,
+      );
+    }
+
     const bins = new Set(Object.values(typeof pkg.bin === 'string' ? { bin: pkg.bin } : (pkg.bin ?? {})).map((bin) => join(bin)));
 
-    for (const [subpath, target] of Object.entries(pkg.exports ?? {})) {
+    for (const [subpath, target] of Object.entries(pkg.exports)) {
       if (subpath === './package.json') {
         continue;
       }
@@ -118,6 +154,12 @@ export function collectExports(repo = REPO) {
       const tail = subpath === '.' ? '' : subpath.slice(1);
       const source = `${pkg.name}${tail}`;
       const file = runtimeTarget(source, target);
+
+      // a stylesheet or a declaration file cannot be re-exported from a module
+      if (!/\.m?js$/.test(file)) {
+        throw new TypeError(`${source}: the umbrella generator only mirrors JavaScript modules, not "${file}"`);
+      }
+
       const reason = bins.has(join(file)) ? 'the binary of the package, runs on import' : EXCLUDED[source];
       const runtime = join(repo, 'packages', dir, file);
       const code = existsSync(runtime) ? readFileSync(runtime, 'utf8') : null;
@@ -128,7 +170,7 @@ export function collectExports(repo = REPO) {
         specifier: source.replace('@vercube/', `${UMBRELLA}/`),
         package: pkg.name,
         // null when the package is not built
-        hasDefault: code === null ? null : /^export\s+default\b|^export\s*\{[^}]*\bas\s+default\b[^}]*\}/m.test(code),
+        hasDefault: code === null ? null : hasDefaultExport(code),
         status: reason ? 'excluded' : 'mirrored',
         reason,
       });

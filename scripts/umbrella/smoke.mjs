@@ -457,6 +457,22 @@ try {
       ),
     );
     const missingPackage = (outcome) => outcome.message?.match(/Cannot find package '([^']+)'/)?.[1];
+    // What a package says the application may have to install itself: its optional peers.
+    const optionalPeers = new Map();
+
+    for (const dir of readdirSync(join(REPO, 'packages'))) {
+      const manifest = join(REPO, 'packages', dir, 'package.json');
+
+      if (existsSync(manifest)) {
+        const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+
+        optionalPeers.set(
+          pkg.name,
+          Object.keys(pkg.peerDependenciesMeta ?? {}).filter((name) => pkg.peerDependenciesMeta[name].optional === true),
+        );
+      }
+    }
+
     const wrong = [];
 
     for (const entry of [{ specifier: UMBRELLA, package: '@vercube/core', source: '@vercube/core' }, ...entries]) {
@@ -471,11 +487,14 @@ try {
         }
       } else if (outcome.exports === undefined) {
         // A subpath of a dependency may need something the application installs
-        // itself: a broker client, an exporter, an optional peer. Never a
-        // dependency of the umbrella, and the package itself has to load.
+        // itself: a broker client, an exporter. Only what its package declares
+        // as an optional peer, so a dependency a package forgot to declare
+        // fails here. Never a dependency of the umbrella, and the package
+        // itself has to load.
         const missing = missingPackage(outcome);
+        const declared = missing !== undefined && (optionalPeers.get(entry.package) ?? []).includes(missing);
 
-        if (isPackageRoot || outcome.code !== 'ERR_MODULE_NOT_FOUND' || !missing || dependencies.includes(missing)) {
+        if (isPackageRoot || outcome.code !== 'ERR_MODULE_NOT_FOUND' || !declared || dependencies.includes(missing)) {
           wrong.push(`${entry.specifier}: ${JSON.stringify(outcome)}`);
         }
       }

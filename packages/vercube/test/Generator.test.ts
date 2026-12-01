@@ -274,6 +274,63 @@ describe('the generator', () => {
       expect(generate('--check').output).toContain('@vercube/logger is merged into the root entry, so it has to be a dependency');
     });
 
+    it('refuses a package without an exports map instead of leaving it out', () => {
+      writeManifest('legacy', { name: '@vercube/legacy', main: './dist/index.mjs' } as never);
+
+      const missing = generate('--check');
+
+      expect(missing.status).not.toBe(0);
+      expect(missing.output).toContain('@vercube/legacy: the umbrella generator needs an "exports" object with a "." entry');
+
+      writeManifest('legacy', { name: '@vercube/legacy', exports: './dist/index.mjs' } as never);
+
+      expect(generate('--check').output).toContain('@vercube/legacy: the umbrella generator needs an "exports" object');
+    });
+
+    it.each([
+      ['a default re-exported from a chunk', "export { default } from './chunk.mjs';\n"],
+      ['a default among other names', 'const handler = 1;\nexport { handler, handler as default };\n'],
+      ['a namespace as the default', "export * as default from './chunk.mjs';\n"],
+    ])('finds %s', (_name, source) => {
+      addPackage('late', { name: '@vercube/late', exports: { '.': './dist/index.mjs' } }, { './dist/index.mjs': source });
+      edit('vercube', (manifest) => {
+        manifest.dependencies['@vercube/late'] = 'workspace:*';
+      });
+
+      expect(generate().status).toBe(0);
+      expect(readFileSync(join(repo, 'packages/vercube/src/late.ts'), 'utf8')).toContain(
+        "export { default } from '@vercube/late';",
+      );
+    });
+
+    it('does not take a default imported under another name for a default export', () => {
+      addPackage(
+        'late',
+        { name: '@vercube/late', exports: { '.': './dist/index.mjs' } },
+        { './dist/index.mjs': "export { default as handler } from './chunk.mjs';\n" },
+      );
+      edit('vercube', (manifest) => {
+        manifest.dependencies['@vercube/late'] = 'workspace:*';
+      });
+
+      expect(generate().status).toBe(0);
+      expect(readFileSync(join(repo, 'packages/vercube/src/late.ts'), 'utf8')).not.toContain('default');
+    });
+
+    it('does not take code kept in a template string for a default export', () => {
+      addPackage(
+        'late',
+        { name: '@vercube/late', exports: { '.': './dist/index.mjs' } },
+        { './dist/index.mjs': 'export const plugin = `\n        export default definePlugin(() => {});\n`;\n' },
+      );
+      edit('vercube', (manifest) => {
+        manifest.dependencies['@vercube/late'] = 'workspace:*';
+      });
+
+      expect(generate().status).toBe(0);
+      expect(readFileSync(join(repo, 'packages/vercube/src/late.ts'), 'utf8')).not.toContain('default');
+    });
+
     it('refuses an export it does not understand', () => {
       edit('extra', (manifest) => {
         manifest.exports['./drivers/*'] = './dist/Drivers/*.mjs';
@@ -293,6 +350,16 @@ describe('the generator', () => {
 
       expect(nested.status).not.toBe(0);
       expect(nested.output).toContain('does not understand this export target');
+
+      edit('extra', (manifest) => {
+        delete manifest.exports['./nested'];
+        manifest.exports['./styles'] = './dist/styles.css';
+      });
+
+      const stylesheet = generate('--check');
+
+      expect(stylesheet.status).not.toBe(0);
+      expect(stylesheet.output).toContain('only mirrors JavaScript modules, not "./dist/styles.css"');
     });
 
     it('understands conditions with a types entry', () => {
