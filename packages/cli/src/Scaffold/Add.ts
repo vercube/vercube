@@ -5,6 +5,7 @@ import { dirname, join } from 'pathe';
 import { x } from 'tinyexec';
 import { CliErrors } from '../Errors/Catalog';
 import { applyRecipes } from '../Recipes/Apply';
+import { CORE, listedRange, UMBRELLA } from '../Recipes/Manifest';
 import { Project } from '../Recipes/Project';
 import { approveBuilds } from './Scaffold';
 import type { RecipeTypes } from '../Recipes/RecipeTypes';
@@ -419,10 +420,10 @@ export function projectPackageManager(root: string): string {
  * @throws {RecipeError} When an exact other version is pinned
  */
 function assertVersion(project: Project, version: string): void {
-  const pkg = JSON.parse(project.read('package.json') ?? '{}') as Record<string, Record<string, string> | undefined>;
+  const pkg = JSON.parse(project.read('package.json') ?? '{}') as Record<string, unknown>;
 
-  for (const name of ['@vercube/core', 'vercube']) {
-    const pinned = pkg.dependencies?.[name] ?? pkg.devDependencies?.[name];
+  for (const name of [CORE, UMBRELLA]) {
+    const pinned = listedRange(pkg, name);
 
     if (pinned && /^\d+\.\d+\.\d+/.test(pinned) && pinned !== version) {
       throw CliErrors.VERSION_MISMATCH({ name, pinned, version });

@@ -50,6 +50,14 @@ describe('Project', () => {
     );
   });
 
+  it('should take a package that lists @vercube/core as a peer or as optional for a Vercube app, like the build does', () => {
+    for (const field of ['peerDependencies', 'optionalDependencies']) {
+      const app = project({ 'package.json': JSON.stringify({ name: 'app', [field]: { '@vercube/core': '^1.5.0' } }) });
+
+      expect(app.layout).toBe('api');
+    }
+  });
+
   describe('in an application that depends on vercube', () => {
     /** The api template, moved to `vercube`: one dependency, and its imports. */
     const umbrella = (dependencies: Record<string, string>, installed?: Record<string, unknown>): Project =>

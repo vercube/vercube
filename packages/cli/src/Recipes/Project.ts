@@ -4,6 +4,7 @@ import { builders, generateCode, parseModule } from 'magicast';
 import { getDefaultExportOptions } from 'magicast/helpers';
 import { dirname, isAbsolute, join, relative } from 'pathe';
 import { CliErrors } from '../Errors/Catalog';
+import { CORE, listedRange, UMBRELLA } from './Manifest';
 import type { RecipeTypes } from './RecipeTypes';
 
 /** A module parsed by magicast. */
@@ -26,9 +27,6 @@ const FULLSTACK_APP_DIR = 'apps/api';
 
 /** Where a fullstack template keeps the web app. */
 const FULLSTACK_WEB_DIR = 'apps/web';
-
-/** The unscoped package that brings the modules of the framework as its dependencies. */
-const UMBRELLA = 'vercube';
 
 /** A file whose imports a recipe may have written. */
 const CODE_FILE = /\.[cm]?[jt]sx?$/;
@@ -107,14 +105,10 @@ export class Project {
     }
 
     // a recipe must not wire Vercube into a package that is something else
-    const pkg = JSON.parse(readFileSync(join(this.appDir, 'package.json'), 'utf8')) as Record<
-      string,
-      Record<string, string> | undefined
-    >;
+    const pkg = JSON.parse(readFileSync(join(this.appDir, 'package.json'), 'utf8')) as Record<string, unknown>;
+    const umbrella = listedRange(pkg, UMBRELLA);
 
-    const umbrella = pkg.dependencies?.[UMBRELLA] ?? pkg.devDependencies?.[UMBRELLA];
-
-    if (!umbrella && !pkg.dependencies?.['@vercube/core'] && !pkg.devDependencies?.['@vercube/core']) {
+    if (!umbrella && !listedRange(pkg, CORE)) {
       throw CliErrors.NOT_A_VERCUBE_PROJECT({ file: relative(root, join(this.appDir, 'package.json')) });
     }
 

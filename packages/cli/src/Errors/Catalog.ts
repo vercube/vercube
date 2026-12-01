@@ -141,7 +141,7 @@ export const CliErrors = defineErrorCatalog(
     NOT_A_VERCUBE_PROJECT: {
       message: ({ file }: { file: string }) =>
         `${file} depends on neither vercube nor @vercube/core. Run this in a Vercube project.`,
-      why: 'The `package.json` of the application lists neither `vercube` nor `@vercube/core` in `dependencies` or `devDependencies`. A recipe must not wire Vercube into a package that is something else.',
+      why: 'The `package.json` of the application lists neither `vercube` nor `@vercube/core`, in `dependencies`, `devDependencies`, `peerDependencies` or `optionalDependencies`. A recipe must not wire Vercube into a package that is something else.',
       fix: 'Run the command in a Vercube project, or point at one with `--cwd`. Create a new project with `vercube init my-app`.',
     },
     PATH_OUTSIDE_APP: {

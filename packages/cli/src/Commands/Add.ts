@@ -1,5 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join, relative, resolve } from 'pathe';
+import { relative, resolve } from 'pathe';
 import { hasTTY, isCI } from 'std-env';
 import { version } from '../../package.json';
 import { BaseCommand } from '../BaseCommand';
@@ -7,6 +6,7 @@ import { Arg } from '../Decorators/Arg';
 import { Command } from '../Decorators/Command';
 import { Flag } from '../Decorators/Flag';
 import { RECIPES } from '../Recipes/Catalog';
+import { isVercubeApp } from '../Recipes/Manifest';
 import { RecipeError } from '../Recipes/RecipeError';
 import { addModules, findProjectRoot, projectPackageManager } from '../Scaffold/Add';
 import { parseList } from '../Scaffold/Plan';
@@ -141,23 +141,4 @@ function positionalModules(argv: string[], first: string | undefined): string[] 
   }
 
   return [...new Set((positionals.length > 0 ? positionals : [first ?? '']).flatMap((item) => parseList(item)))];
-}
-
-/**
- * Whether a directory is a Vercube application: its package.json depends on
- * core, or on `vercube`, which brings it.
- *
- * @param {string} dir - The directory
- * @returns {boolean} True when it is
- */
-function isVercubeApp(dir: string): boolean {
-  const path = join(dir, 'package.json');
-
-  if (!existsSync(path)) {
-    return false;
-  }
-
-  const pkg = JSON.parse(readFileSync(path, 'utf8')) as Record<string, Record<string, string> | undefined>;
-
-  return ['@vercube/core', 'vercube'].some((name) => Boolean(pkg.dependencies?.[name] ?? pkg.devDependencies?.[name]));
 }
