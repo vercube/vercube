@@ -1,7 +1,17 @@
 import { createServer } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BaseMiddleware, Controller, createApp, Get, Middleware, Response as Res, SetHeader, UnauthorizedError } from '../../src';
+import {
+  BaseMiddleware,
+  Controller,
+  createApp,
+  ErrorHandlerProvider,
+  Get,
+  Middleware,
+  Response as Res,
+  SetHeader,
+  UnauthorizedError,
+} from '../../src';
 import type { App } from '../../src';
 import type { AddressInfo } from 'node:net';
 
@@ -109,6 +119,10 @@ class GuardMiddleware extends BaseMiddleware {
   }
 }
 
+class PassMiddleware extends BaseMiddleware {
+  public override onRequest(): void {}
+}
+
 class LateGuardMiddleware extends BaseMiddleware {
   public override onRequest(_request: Request, response: Response): void {
     response.headers.set('x-request-seen', 'yes');
@@ -132,10 +146,10 @@ class GuardedController {
   }
 
   @Get('/action')
-  @Middleware(GuardMiddleware)
+  @Middleware(PassMiddleware)
   @SetHeader('x-set-header', 'yes')
   public action(): unknown {
-    return { ok: true };
+    throw new UnauthorizedError('nope');
   }
 }
 
@@ -292,12 +306,30 @@ describe('Headers of handler-built responses', () => {
     expect(response.headers.get('x-request-seen')).toBe('yes');
   });
 
-  it('should answer a middleware error on a route with static actions like before', async () => {
+  it('should keep the header of a static action when the handler fails', async () => {
     const response = await fetch('/action', '/guarded');
 
-    // actions run after the middlewares, so their header is not set yet
     expect(response.status).toBe(401);
-    expect([...response.headers]).toEqual([['content-type', 'application/json']]);
+    expect(response.headers.get('x-set-header')).toBe('yes');
+  });
+
+  it('should drop the stale encoding of a fetched response an error handler answers with', async () => {
+    const proxying = await createApp({
+      cfg: { requestLogging: false, requestContext: false },
+      setup: (instance) => {
+        instance.container.bind(GuardedController);
+      },
+    });
+
+    proxying.container.bindMock(ErrorHandlerProvider, {
+      handleError: () => globalThis.fetch(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`),
+    });
+
+    const response = await proxying.fetch(new globalThis.Request('http://localhost/guarded/untouched'));
+
+    // the body arrives decoded, so it must not claim to be gzip
+    expect(response.headers.get('content-encoding')).toBeNull();
+    expect(await response.text()).toBe('proxied');
   });
 
   it('should copy middleware headers onto a response a middleware ended the request with', async () => {

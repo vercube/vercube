@@ -1168,15 +1168,17 @@ export class RequestHandler {
 
     const response = this.handleError(error);
 
-    // No middleware asked for the headers of the intermediate response and no
-    // action set one, so it has nothing the error response should carry.
-    if (isUntouched(state.response) && state.response.fixed === undefined) {
-      return response;
-    }
+    // When no middleware asked for the headers of the intermediate response
+    // and no action set one, it has nothing the error response should carry.
+    // Looked at once the error handler is done, which may itself be handed
+    // the response. An answer that came from `fetch()` still goes through the
+    // merge, which drops the encoding of its already decoded body.
+    const merge = (settled: Response): Response =>
+      isUntouched(state.response) && state.response.fixed === undefined && !isFetched(settled)
+        ? settled
+        : mergeResponseHeaders(settled, state.response, false);
 
-    return response instanceof Promise
-      ? response.then((settled) => mergeResponseHeaders(settled, state.response, false))
-      : mergeResponseHeaders(response, state.response, false);
+    return response instanceof Promise ? response.then(merge) : merge(response);
   }
 
   /**
@@ -1708,6 +1710,27 @@ function createPendingResponse(fixed?: RouterTypes.StaticResponse): Response {
  */
 function isUntouched(response: Response): response is Response & PendingResponse {
   return response instanceof PendingResponse && !response.touched;
+}
+
+/** Whether `FastResponse` is a class of its own, as on Node, and not the global `Response`. */
+const LAZY_RESPONSE = (FastResponse as unknown) !== globalThis.Response;
+
+/**
+ * Whether a response came from `fetch()`. One built with the framework's own
+ * response class on Node did not, and is not asked: reading `type` there makes
+ * it build the native response it exists to avoid.
+ *
+ * @param {Response} response - The response
+ * @returns {boolean} True for a fetched response
+ */
+function isFetched(response: Response): boolean {
+  // By prototype, not `instanceof`: that class answers it for every native
+  // response too, a fetched one included.
+  if (LAZY_RESPONSE && Object.getPrototypeOf(response) === FastResponse.prototype) {
+    return false;
+  }
+
+  return response.type === 'basic' || response.type === 'cors';
 }
 
 /**
