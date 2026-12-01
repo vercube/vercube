@@ -46,15 +46,13 @@
     "@vercube/telemetry": "workspace:*",
     "croner": "11.0.0"
   },
-  "optionalDependencies": {
-    "ioredis": "6.0.0",
-    "pg": "8.23.1"
-  },
   "peerDependencies": {
     "@vercube/cli": "workspace:^",
     "@vercube/devkit": "workspace:^",
     "@vercube/queue": "workspace:^",
-    "@vercube/testing": "workspace:^"
+    "@vercube/testing": "workspace:^",
+    "ioredis": "^5.0.0 || ^6.0.0",
+    "pg": "^8.15.0"
   },
   "peerDependenciesMeta": {
     "@vercube/cli": {
@@ -68,6 +66,12 @@
     },
     "@vercube/testing": {
       "optional": true
+    },
+    "ioredis": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
     }
   },
   "devDependencies": {
@@ -75,7 +79,9 @@
     "@vercube/cli": "workspace:*",
     "@vercube/devkit": "workspace:*",
     "@vercube/queue": "workspace:*",
-    "@vercube/testing": "workspace:*"
+    "@vercube/testing": "workspace:*",
+    "ioredis": "6.0.0",
+    "pg": "8.23.1"
   },
   "publishConfig": {
     "access": "public"

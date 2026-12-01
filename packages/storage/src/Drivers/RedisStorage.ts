@@ -54,7 +54,7 @@ const SCAN_COUNT = 500;
  * operations never look outside it, so `clear()` cannot wipe data the storage
  * does not own.
  *
- * Requires the optional `ioredis` dependency.
+ * Requires `ioredis`, an optional peer dependency: install it next to the module.
  *
  * @example
  * ```ts
