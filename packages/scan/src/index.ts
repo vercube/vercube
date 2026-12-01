@@ -6,3 +6,4 @@ export * from './Scan';
 export * from './Transform';
 export * from './Types';
 export * from './Typegen';
+export * from './Umbrella';

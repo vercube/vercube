@@ -21,7 +21,7 @@ const logger: RouteTypesWriterOptions['logger'] = {
  * section when the build has one, and from scanning the project otherwise.
  *
  * Off unless `build.typegen` is set or the project depends on
- * `@vercube/client`. Routes whose controller cannot be imported are left out
+ * `@vercube/client`, or on `vercube`, which brings it. Routes whose controller cannot be imported are left out
  * with one warning each, and the file is only rewritten when it changes.
  *
  * @param app - The devkit app, already built unless `routes` is given
