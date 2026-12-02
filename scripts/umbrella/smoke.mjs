@@ -481,7 +481,15 @@ try {
   for (const manager of ['pnpm', 'npm']) {
     step(`${manager} ${must(manager, ['--version'], temp).trim()}: an application in both import styles`);
 
-    const scoped = ['@vercube/core', '@vercube/di', '@vercube/logger', '@vercube/queue', '@vercube/client', '@vercube/storage'];
+    const scoped = [
+      '@vercube/core',
+      '@vercube/di',
+      '@vercube/logger',
+      '@vercube/queue',
+      '@vercube/client',
+      '@vercube/storage',
+      '@vercube/testing',
+    ];
     const project = join(temp, `app-${manager}`);
 
     createProject(project, manager, [UMBRELLA, ...scoped], tarballs);

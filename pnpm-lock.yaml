@@ -1139,6 +1139,9 @@ importers:
       '@vercube/telemetry':
         specifier: workspace:*
         version: link:../telemetry
+      '@vercube/testing':
+        specifier: workspace:*
+        version: link:../testing
       '@vercube/ws':
         specifier: workspace:*
         version: link:../ws
@@ -1152,9 +1155,6 @@ importers:
       '@vercube/schema':
         specifier: workspace:*
         version: link:../schema
-      '@vercube/testing':
-        specifier: workspace:*
-        version: link:../testing
       '@vercube/vite':
         specifier: workspace:*
         version: link:../vite

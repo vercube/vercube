@@ -102,13 +102,13 @@
     "@vercube/serverless": "workspace:*",
     "@vercube/storage": "workspace:*",
     "@vercube/telemetry": "workspace:*",
+    "@vercube/testing": "workspace:*",
     "@vercube/ws": "workspace:*"
   },
   "devDependencies": {
     "@vercube/cli": "workspace:*",
     "@vercube/nitro": "workspace:*",
     "@vercube/schema": "workspace:*",
-    "@vercube/testing": "workspace:*",
     "@vercube/vite": "workspace:*",
     "rolldown": "catalog:"
   },
@@ -116,7 +116,6 @@
     "@vercube/cli": "workspace:^",
     "@vercube/nitro": "workspace:^",
     "@vercube/schema": "workspace:^",
-    "@vercube/testing": "workspace:^",
     "@vercube/vite": "workspace:^"
   },
   "peerDependenciesMeta": {
@@ -127,9 +126,6 @@
       "optional": true
     },
     "@vercube/schema": {
-      "optional": true
-    },
-    "@vercube/testing": {
       "optional": true
     },
     "@vercube/vite": {

@@ -5,6 +5,7 @@ import { Logger as ScopedLogger, type LoggerTypes as ScopedLoggerTypes } from '@
 import { QueueManager as ScopedQueueManager, type QueueTypes as ScopedQueueTypes } from '@vercube/queue';
 import { BullMQStrategy as ScopedBullMQStrategy } from '@vercube/queue/strategies/BullMQStrategy';
 import { S3Storage as ScopedS3Storage } from '@vercube/storage/drivers/S3Storage';
+import { createTestApp as scopedCreateTestApp } from '@vercube/testing';
 // Types from `vercube/*` and from `@vercube/*` are the same types: every pair
 // below is assigned in both directions. Checked three times: by the root
 // `pnpm test:tscheck` against the sources, and by test/Types.test.ts against
@@ -18,6 +19,7 @@ import { type LoggerTypes } from 'vercube/logger';
 import { QueueManager, type QueueTypes } from 'vercube/queue';
 import { BullMQStrategy } from 'vercube/queue/strategies/BullMQStrategy';
 import { S3Storage } from 'vercube/storage/drivers/S3Storage';
+import { createTestApp } from 'vercube/testing';
 
 declare const manager: QueueManager;
 declare const scopedManager: ScopedQueueManager;
@@ -57,3 +59,5 @@ export const define: typeof scopedDefine = defineErrorCatalog;
 export const scopedDefinition: typeof defineErrorCatalog = scopedDefine;
 export const client: typeof scopedCreateClient = createClient;
 export const scopedClient: typeof createClient = scopedCreateClient;
+export const testApp: typeof scopedCreateTestApp = createTestApp;
+export const scopedTestApp: typeof createTestApp = scopedCreateTestApp;

@@ -62,13 +62,12 @@ The rule is the same for every export: `@vercube/<module>` is `vercube/<module>`
 
 These come with `vercube`:
 
-`auth`, `cache`, `client`, `core`, `devtools`, `di`, `logger`, `queue`, `ratelimit`, `scheduler`, `serverless`, `storage`, `telemetry`, `ws`
+`auth`, `cache`, `client`, `core`, `devtools`, `di`, `logger`, `queue`, `ratelimit`, `scheduler`, `serverless`, `storage`, `telemetry`, `testing`, `ws`
 
 These are optional peers, because they are build tools or bring heavy dependencies. Install the one you use next to `vercube` and import it from its subpath:
 
 ```bash
 pnpm add @vercube/schema          # vercube/schema
-pnpm add -D @vercube/testing      # vercube/testing
 pnpm add -D @vercube/vite         # vercube/vite
 pnpm add -D @vercube/nitro        # vercube/nitro
 pnpm add -D @vercube/cli          # the vercube command, at the version of vercube
