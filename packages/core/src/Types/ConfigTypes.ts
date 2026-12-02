@@ -105,7 +105,8 @@ export namespace ConfigTypes {
      * The default, when the option is not set:
      *
      * - `vercube dev` and the Vite dev server: on for a project whose
-     *   `package.json` lists `@vercube/client` or `vercube`.
+     *   `package.json` lists `@vercube/client` or `vercube`, or whose
+     *   workspace root lists `vercube`.
      * - `vercube build` and `vite build`: on only for a project that lists
      *   `@vercube/client` itself. Writing the map there runs the built
      *   application once to read its routes, which executes its code
