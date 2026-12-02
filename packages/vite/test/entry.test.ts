@@ -45,6 +45,17 @@ describe('generateServerEntry', () => {
     expect(code).toContain('export const handleUpgrade =');
   });
 
+  it('imports core by the name the project has for it, with and without a client', () => {
+    const umbrella = { coreModule: 'vercube/core', controllers: [cls('UserController', true)] };
+
+    expect(generateServerEntry(ctx(umbrella))).toContain(`import { createApp } from 'vercube/core';`);
+    expect(generateServerEntry(ctx({ ...umbrella, hasClient: true }))).toContain(
+      `import { createApp, HttpServer, serveStaticFiles, shouldListen } from 'vercube/core';`,
+    );
+    // nothing of the entry may still name the scoped package: it would not resolve under pnpm
+    expect(generateServerEntry(ctx({ ...umbrella, hasClient: true }))).not.toContain(`'@vercube/core'`);
+  });
+
   it('deduplicates imports and binds for a class discovered more than once', () => {
     const code = generateServerEntry(ctx({ controllers: [cls('UserController', true), cls('UserController', true)] }));
 

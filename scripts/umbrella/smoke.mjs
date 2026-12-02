@@ -16,7 +16,17 @@
 //    `bundler` and `nodenext`;
 // 5. a project that installs nothing but `vercube`: every entry of a dependency
 //    loads, an entry of an optional peer fails with an error that names the
-//    package to install, and no optional peer was installed.
+//    package to install, and no optional peer was installed;
+// 6. the `vercube` command: with nothing but `vercube` it says what to install
+//    and exits 1, with `@vercube/cli` next to it (both declare the command) it
+//    is the command line of `@vercube/cli`, whichever of the two got linked;
+// 7. `@vercube/vite` in a project that only knows the framework as `vercube`:
+//    a request through an injected service in dev, where two copies of core
+//    would not find each other, a route map written in dev that imports the
+//    client as `vercube/client`, a build that neither runs the application nor
+//    writes a route map, and the same request against the built server;
+// 8. the same project as `apps/api` of a workspace whose root is what depends
+//    on `vercube`: the built server finds core from there.
 //
 // It also prints what the report of a pull request needs: the size of an
 // install of `vercube` alone and the import cost of the root entry against
@@ -30,7 +40,18 @@
 //   node scripts/umbrella/smoke.mjs --runtimes node,bun,deno   # fail when one of them is not installed
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -59,8 +80,8 @@ const write = (file, content) => {
   writeFileSync(file, content);
 };
 
-const run = (command, args, cwd, input) =>
-  spawnSync(command, args, { cwd, input, encoding: 'utf8', env: { ...process.env, CI: '1' } });
+const run = (command, args, cwd, input, env = {}) =>
+  spawnSync(command, args, { cwd, input, encoding: 'utf8', env: { ...process.env, CI: '1', ...env } });
 
 const must = (command, args, cwd) => {
   const result = run(command, args, cwd);
@@ -102,7 +123,7 @@ function pack(destination) {
 
     const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
 
-    if (pkg.private && pkg.name !== UMBRELLA) {
+    if (pkg.private) {
       continue;
     }
 
@@ -150,9 +171,17 @@ function closure(names, tarballs) {
  * soon as an override names it, so overriding every package would hide a
  * missing peer; and the workspace version exists on npm, so a package of the
  * closure left out would silently be the published one.
+ *
+ * @param extra more of package.json: `devDependencies` (names of the
+ * framework, installed from the tarballs too), `registry` (other packages,
+ * name to range) and `workspace` (the globs of its members, which makes `dir`
+ * the root of a workspace; the members have to be written before)
  */
-function createProject(dir, manager, names, tarballs) {
-  const local = Object.fromEntries(closure(names, tarballs).map((name) => [name, `file:${tarballs[name].file}`]));
+function createProject(dir, manager, names, tarballs, extra = {}) {
+  const dev = extra.devDependencies ?? [];
+  const direct = [...names, ...dev];
+  const local = Object.fromEntries(closure(direct, tarballs).map((name) => [name, `file:${tarballs[name].file}`]));
+  const fromTarballs = (list) => Object.fromEntries(list.map((name) => [name, `file:${tarballs[name].file}`]));
 
   write(
     join(dir, 'package.json'),
@@ -161,10 +190,12 @@ function createProject(dir, manager, names, tarballs) {
         name: `umbrella-${manager}`,
         private: true,
         type: 'module',
-        dependencies: Object.fromEntries(names.map((name) => [name, `file:${tarballs[name].file}`])),
+        dependencies: { ...fromTarballs(names), ...extra.registry },
+        devDependencies: dev.length > 0 ? fromTarballs(dev) : undefined,
+        workspaces: manager === 'npm' ? extra.workspace : undefined,
         // npm reads the overrides here, pnpm from pnpm-workspace.yaml
         overrides:
-          manager === 'npm' ? Object.fromEntries(Object.entries(local).filter(([name]) => !names.includes(name))) : undefined,
+          manager === 'npm' ? Object.fromEntries(Object.entries(local).filter(([name]) => !direct.includes(name))) : undefined,
       },
       null,
       2,
@@ -174,10 +205,12 @@ function createProject(dir, manager, names, tarballs) {
   if (manager === 'pnpm') {
     const overrides = Object.entries(local).map(([name, spec]) => `  '${name}': ${spec}`);
 
-    write(join(dir, 'pnpm-workspace.yaml'), `packages: []\noverrides:\n${overrides.join('\n')}\n`);
-    must('pnpm', ['install', '--prod', '--ignore-scripts'], dir);
+    const members = (extra.workspace ?? []).map((glob) => `\n  - '${glob}'`).join('');
+
+    write(join(dir, 'pnpm-workspace.yaml'), `packages:${members || ' []'}\noverrides:\n${overrides.join('\n')}\n`);
+    must('pnpm', ['install', ...(dev.length > 0 ? [] : ['--prod']), '--ignore-scripts'], dir);
   } else {
-    must('npm', ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], dir);
+    must('npm', ['install', ...(dev.length > 0 ? [] : ['--omit=dev']), '--ignore-scripts', '--no-audit', '--no-fund'], dir);
   }
 }
 
@@ -310,6 +343,99 @@ const tsconfig = (moduleResolution) =>
     },
     include: ['Types.ts', 'App.ts'],
   })}\n`;
+
+/**
+ * The package a linked command belongs to: the one whose file the link in
+ * `node_modules/.bin` runs. pnpm writes a shell script that names the file,
+ * npm a symbolic link to it.
+ */
+function commandOwner(dir, command) {
+  const link = join(dir, 'node_modules/.bin', command);
+  const target = lstatSync(link).isSymbolicLink() ? realpathSync(link) : readFileSync(link, 'utf8');
+
+  // by the file it runs: the directories a script of pnpm lists name both packages
+  return target.includes(`${UMBRELLA}/bin/`) ? UMBRELLA : '@vercube/cli';
+}
+
+// A project for `@vercube/vite` that names the framework only as `vercube`:
+// a controller that gets a service injected. With two copies of core and di
+// the decorators of one register in a container the other never reads.
+const VITE_PROJECT = {
+  'tsconfig.json': `${JSON.stringify({
+    compilerOptions: {
+      target: 'ESNext',
+      module: 'ESNext',
+      moduleResolution: 'bundler',
+      experimentalDecorators: true,
+      strict: true,
+    },
+  })}\n`,
+  'vite.config.ts': `import { vercube } from '@vercube/vite';
+import { defineConfig } from 'vite';
+
+export default defineConfig({ plugins: [vercube()], logLevel: 'error' });
+`,
+  // the first line leaves a trace of the module having been evaluated: a
+  // build that runs the application to read its routes would leave it too
+  'src/GreetService.ts': `import { writeFileSync } from 'node:fs';
+import { Injectable } from 'vercube';
+
+if (process.env.VERCUBE_SMOKE_TRACE) {
+  writeFileSync(process.env.VERCUBE_SMOKE_TRACE, '');
+}
+
+@Injectable()
+export class GreetService {
+  public hello(): string {
+    return 'hello';
+  }
+}
+`,
+  'src/HelloController.ts': `import { Controller, Get, Inject } from 'vercube';
+import { GreetService } from './GreetService';
+
+@Controller('/api')
+export class HelloController {
+  @Inject(GreetService)
+  private readonly greet!: GreetService;
+
+  @Get('/hello')
+  public hello(): { message: string } {
+    return { message: this.greet.hello() };
+  }
+}
+`,
+  // the dev server on a free port, one request, and out. The route map is
+  // written behind the response, from what the worker reports: waited for.
+  'dev.mjs': `import { existsSync } from 'node:fs';
+import { createServer } from 'vite';
+
+const server = await createServer({ server: { port: 0, host: '127.0.0.1' } });
+
+await server.listen();
+
+const response = await fetch('http://127.0.0.1:' + server.httpServer.address().port + '/api/hello');
+const body = await response.text();
+
+for (let waited = 0; waited < 10_000 && !existsSync('.vercube/routes.d.ts'); waited += 50) {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+await server.close();
+process.stdout.write('\\n__RESULT__' + JSON.stringify({ status: response.status, body }) + '\\n', () => process.exit(0));
+`,
+  // the built server, asked without binding a port
+  'built.mjs': `process.env.VERCUBE_LISTEN = '0';
+
+const { fetch: handle } = await import('./dist/index.mjs');
+const response = await handle(new Request('http://localhost/api/hello'));
+const body = await response.text();
+
+process.stdout.write('\\n__RESULT__' + JSON.stringify({ status: response.status, body }) + '\\n', () => process.exit(0));
+`,
+};
+
+const EXPECTED_HELLO = { status: 200, body: '{"message":"hello"}' };
 
 const report = {};
 
@@ -542,6 +668,166 @@ try {
     const peerEntry = entries.find((entry) => peers.includes(entry.package));
 
     console.log(`      a missing peer says: ${loaded?.[peerEntry.specifier]?.message?.replaceAll(temp, '<tmp>')}`);
+
+    step(`${manager}: the ${UMBRELLA} command`);
+
+    // `--help` of the command line prints its commands; the hint of the umbrella does not
+    const command = (dir) => run(join(dir, 'node_modules/.bin', UMBRELLA), ['--help'], dir);
+    const hint = command(bare);
+
+    const hintShown =
+      hint.status === 1 &&
+      hint.stderr.includes('pnpm add -D @vercube/cli') &&
+      hint.stderr.includes('pnpm create vercube') &&
+      !hint.stderr.includes('ERR_MODULE_NOT_FOUND');
+
+    check(
+      `with nothing but ${UMBRELLA}: says to install @vercube/cli and exits 1`,
+      hintShown,
+      hintShown ? '' : `status ${hint.status}\n${firstLines(hint.stdout + hint.stderr)}`,
+    );
+
+    const withCli = join(temp, `cli-${manager}`);
+
+    // the way the README says: the command line as a development dependency
+    createProject(withCli, manager, [UMBRELLA], tarballs, { devDependencies: ['@vercube/cli'] });
+
+    const cliInstalled = installedPackages(withCli);
+    const help = command(withCli);
+
+    check('nothing of the framework came from the registry', !fromRegistry(withCli, manager));
+    check(
+      'one copy of every package of the framework',
+      [UMBRELLA, '@vercube/cli', ...dependencies].every((name) => cliInstalled[name]?.size === 1),
+      [UMBRELLA, '@vercube/cli', ...dependencies]
+        .filter((name) => cliInstalled[name]?.size !== 1)
+        .map((name) => `${name}: ${cliInstalled[name]?.size ?? 0}`)
+        .join(', '),
+    );
+    const helpShown =
+      help.status === 0 && /\badd\b/.test(help.stdout) && /\btypegen\b/.test(help.stdout) && help.stdout.includes('Vercube CLI');
+
+    check(
+      `with @vercube/cli next to it: ${UMBRELLA} --help is the help of the command line`,
+      helpShown,
+      helpShown ? '' : `status ${help.status}\n${firstLines(help.stdout + help.stderr)}`,
+    );
+    // both packages declare the command: which one a package manager links is its own business
+    console.log(`      node_modules/.bin/${UMBRELLA} is the command of ${commandOwner(withCli, UMBRELLA)}`);
+
+    step(`${manager}: @vercube/vite in a project that only knows ${UMBRELLA}`);
+
+    const viteProject = join(temp, `vite-${manager}`);
+
+    for (const [file, content] of Object.entries(VITE_PROJECT)) {
+      write(join(viteProject, file), content);
+    }
+
+    // vite is a peer of the plugin: the version the plugin is built and tested with
+    createProject(viteProject, manager, [UMBRELLA, '@vercube/vite'], tarballs, {
+      registry: { vite: tarballs['@vercube/vite'].manifest.devDependencies.vite },
+    });
+
+    const viteInstalled = installedPackages(viteProject);
+
+    check('nothing of the framework came from the registry', !fromRegistry(viteProject, manager));
+    check(
+      'one copy of every package of the framework',
+      [UMBRELLA, '@vercube/vite', ...dependencies].every((name) => viteInstalled[name]?.size === 1),
+    );
+
+    const hello = (result) => JSON.stringify(reported(result)) === JSON.stringify(EXPECTED_HELLO);
+    const helloDetail = (result) =>
+      hello(result) ? '' : (JSON.stringify(reported(result)) ?? firstLines(result.stdout + result.stderr));
+
+    const dev = run('node', ['dev.mjs'], viteProject);
+
+    check('vite dev: a request through an injected service', hello(dev), helloDetail(dev));
+
+    // Typegen is on by default in dev here: `vercube` brings the client, and
+    // the application runs anyway.
+    const routeMap = join(viteProject, '.vercube/routes.d.ts');
+    const routeTypes = existsSync(routeMap) ? readFileSync(routeMap, 'utf8') : '';
+
+    const mapped =
+      routeTypes.includes(`import type { RouteDef } from '${UMBRELLA}/client';`) && !routeTypes.includes('@vercube/');
+
+    check(`vite dev: the route map imports the client as ${UMBRELLA}/client`, mapped, mapped ? '' : routeTypes || 'not written');
+
+    // At build it is off by default: writing the map there means running the
+    // built server, and a project that lists `vercube` did not ask for that.
+    // The map of dev is removed, or the build could not be seen not to write it.
+    rmSync(join(viteProject, '.vercube'), { recursive: true, force: true });
+
+    const trace = join(viteProject, 'application-ran');
+    const viteBuild = run(join(viteProject, 'node_modules/.bin/vite'), ['build'], viteProject, undefined, {
+      VERCUBE_SMOKE_TRACE: trace,
+    });
+    const quiet = viteBuild.status === 0 && !existsSync(trace) && !existsSync(routeMap);
+
+    check(
+      'vite build: does not run the application, and writes no route map',
+      quiet,
+      quiet
+        ? ''
+        : `status ${viteBuild.status}, application ran: ${existsSync(trace)}, route map written: ${existsSync(routeMap)}\n${firstLines(viteBuild.stdout + viteBuild.stderr)}`,
+    );
+
+    const built = viteBuild.status === 0 ? run('node', ['built.mjs'], viteProject) : viteBuild;
+
+    check('vite build: the same request against the built server', hello(built), helloDetail(built));
+
+    step(`${manager}: @vercube/vite in apps/api of a workspace whose root depends on ${UMBRELLA}`);
+
+    // `vercube` is declared once, in the root of the workspace. The application
+    // has a package.json of its own that does not name it, and finds the
+    // framework the way Node does, in the node_modules of the root.
+    const workspace = join(temp, `workspace-${manager}`);
+    const member = join(workspace, 'apps/api');
+
+    for (const [file, content] of Object.entries(VITE_PROJECT)) {
+      write(join(member, file), content);
+    }
+
+    write(join(member, 'package.json'), `${JSON.stringify({ name: 'api', private: true, type: 'module' }, null, 2)}\n`);
+
+    createProject(workspace, manager, [UMBRELLA, '@vercube/vite'], tarballs, {
+      registry: { vite: tarballs['@vercube/vite'].manifest.devDependencies.vite },
+      workspace: ['apps/*'],
+    });
+
+    const workspaceInstalled = installedPackages(workspace);
+
+    check('nothing of the framework came from the registry', !fromRegistry(workspace, manager));
+    check(
+      'one copy of every package of the framework',
+      [UMBRELLA, '@vercube/vite', ...dependencies].every((name) => workspaceInstalled[name]?.size === 1),
+    );
+
+    const memberDev = run('node', ['dev.mjs'], member);
+
+    check('vite dev: a request through an injected service', hello(memberDev), helloDetail(memberDev));
+
+    const memberBuild = run(join(workspace, 'node_modules/.bin/vite'), ['build'], member);
+    const memberBuilt = memberBuild.status === 0 ? run('node', ['built.mjs'], member) : memberBuild;
+    const memberEntry = existsSync(join(member, 'dist/index.mjs')) ? readFileSync(join(member, 'dist/index.mjs'), 'utf8') : '';
+
+    // the build passed before as well: what it wrote imported `@vercube/core`,
+    // which nothing above apps/api lists, and died when it was started
+    const unscoped = memberBuild.status === 0 && /['"]vercube\/core['"]/.test(memberEntry) && !/['"]@vercube\//.test(memberEntry);
+
+    check(
+      'vite build: the built server imports the framework as vercube, not as @vercube/*',
+      unscoped,
+      unscoped
+        ? ''
+        : firstLines(
+            memberBuild.status === 0
+              ? (memberEntry.match(/^import .*$/gm) ?? ['no import']).join('\n')
+              : memberBuild.stdout + memberBuild.stderr,
+          ),
+    );
+    check('vite build: the same request against the built server', hello(memberBuilt), helloDetail(memberBuilt));
 
     report[manager] = { size: installSize(bare), cost: importCost(['', '@vercube/core', UMBRELLA], project) };
   }

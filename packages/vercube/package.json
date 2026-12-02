@@ -1,7 +1,6 @@
 {
   "name": "vercube",
   "version": "1.5.1",
-  "private": true,
   "description": "The Vercube framework in one package: every module as a subpath",
   "packageManager": "pnpm@12.14.0",
   "repository": {
@@ -71,8 +70,12 @@
   "types": "./dist/index.d.mts",
   "files": [
     "dist",
+    "bin",
     "README.md"
   ],
+  "bin": {
+    "vercube": "./bin/vercube.mjs"
+  },
   "keywords": [
     "vercube",
     "framework",
@@ -102,6 +105,7 @@
     "@vercube/ws": "workspace:*"
   },
   "devDependencies": {
+    "@vercube/cli": "workspace:*",
     "@vercube/nitro": "workspace:*",
     "@vercube/schema": "workspace:*",
     "@vercube/testing": "workspace:*",

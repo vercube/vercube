@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join, relative, resolve } from 'pathe';
+import { getErrorGuidance } from '@vercube/di';
+import { relative, resolve } from 'pathe';
 import { hasTTY, isCI } from 'std-env';
 import { version } from '../../package.json';
 import { BaseCommand } from '../BaseCommand';
@@ -7,6 +7,7 @@ import { Arg } from '../Decorators/Arg';
 import { Command } from '../Decorators/Command';
 import { Flag } from '../Decorators/Flag';
 import { RECIPES } from '../Recipes/Catalog';
+import { isVercubeApp } from '../Recipes/Manifest';
 import { RecipeError } from '../Recipes/RecipeError';
 import { addModules, findProjectRoot, projectPackageManager } from '../Scaffold/Add';
 import { parseList } from '../Scaffold/Plan';
@@ -96,7 +97,10 @@ export class AddCommand extends BaseCommand {
       );
     } catch (error) {
       if (error instanceof RecipeError) {
-        logger.error(error.message);
+        const guidance = getErrorGuidance(error);
+
+        // what to do about it is part of the answer: the message alone names the problem
+        logger.error(guidance?.fix ? `${error.message}\n\n  ${guidance.fix}\n\n  ${guidance.code}` : error.message);
         process.exit(1);
       }
 
@@ -141,22 +145,4 @@ function positionalModules(argv: string[], first: string | undefined): string[] 
   }
 
   return [...new Set((positionals.length > 0 ? positionals : [first ?? '']).flatMap((item) => parseList(item)))];
-}
-
-/**
- * Whether a directory is a Vercube application: its package.json depends on core.
- *
- * @param {string} dir - The directory
- * @returns {boolean} True when it is
- */
-function isVercubeApp(dir: string): boolean {
-  const path = join(dir, 'package.json');
-
-  if (!existsSync(path)) {
-    return false;
-  }
-
-  const pkg = JSON.parse(readFileSync(path, 'utf8')) as Record<string, Record<string, string> | undefined>;
-
-  return Boolean(pkg.dependencies?.['@vercube/core'] ?? pkg.devDependencies?.['@vercube/core']);
 }

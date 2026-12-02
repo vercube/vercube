@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'pathe';
 import { glob } from 'tinyglobby';
 import { ScanErrors } from './Errors/Catalog';
 import { GLOB_SCAN_PATTERN } from './Scan';
+import { dependsOn, frameworkModuleNames, listsItself, UMBRELLA_PACKAGE } from './Umbrella';
 import type { ScanLogger } from './Types';
 
 /**
@@ -80,8 +81,20 @@ export interface TypegenOptions {
   controllers: Record<string, ControllerSource | null>;
   /** Absolute path of the file the result is written to; imports are relative to it. */
   outFile: string;
-  /** Module `RouteDef` is imported from. */
+  /**
+   * Module `RouteDef` is imported from. `@vercube/client` by default, under
+   * the name {@link TypegenOptions.moduleName} gives it.
+   */
   clientModule?: string;
+  /**
+   * The name the project knows a framework module by, see
+   * `frameworkModuleNames`: `vercube/core` for `@vercube/core` in a project
+   * that installs the framework as `vercube`. Applied to the modules this
+   * function names itself (the client, the module of an implicit error, the
+   * `@vercube/core` a built-in error falls back to). An import the controller
+   * file wrote is kept as written. Every name is kept when left out.
+   */
+  moduleName?: (specifier: string) => string;
 }
 
 /** What {@link generateRouteTypes} produced. */
@@ -164,7 +177,9 @@ function localNames(controllers: string[]): Map<string, string> {
  * @returns The file and the routes it left out
  */
 export function generateRouteTypes(options: TypegenOptions): TypegenResult {
-  const { routes, controllers, outFile, clientModule = '@vercube/client' } = options;
+  const { routes, controllers, outFile, moduleName = (specifier: string): string => specifier } = options;
+  // an explicit module is taken as given, the default goes by the name the project has for it
+  const clientModule = options.clientModule ?? moduleName('@vercube/client');
   const entries = new Map<string, string>();
   const imports = new Map<string, Set<string>>();
   const files = new Set<string>();
@@ -242,7 +257,7 @@ export function generateRouteTypes(options: TypegenOptions): TypegenResult {
       local,
       route,
       path,
-      errors: resolveThrows(route, source, (message) => warnings.add(`${id}: ${message}`)),
+      errors: resolveThrows(route, source, moduleName, (message) => warnings.add(`${id}: ${message}`)),
     });
   }
 
@@ -424,6 +439,12 @@ export interface RouteTypesWriterOptions {
   outFile: string;
   /** Receives one warning per reason routes were skipped for, and a note when the file is written. */
   logger?: ScanLogger & { success?(message: string): void };
+  /**
+   * Module `RouteDef` is imported from. By default `@vercube/client`, or
+   * `vercube/client` in a project that depends on `vercube` and does not list
+   * `@vercube/client` itself.
+   */
+  clientModule?: string;
 }
 
 /** What one write did. */
@@ -441,21 +462,50 @@ export interface RouteTypesWrite {
 }
 
 /**
- * Where the route map should be written: wherever `setting` says when it is
- * set, otherwise only for projects that depend on `@vercube/client`, so nobody
- * gets a file that imports a package they do not have.
+ * What the route map is about to be written for. It decides whether the map
+ * is written when the `typegen` option is not set, see
+ * {@link resolveTypegenOutput}.
+ *
+ * - `dev`: a dev server, which runs the application anyway and reads the
+ *   routes from it.
+ * - `build`: after a build, where reading the routes means running the built
+ *   entry, and with it the code of the application.
+ * - `command`: asked for by name (`vercube typegen`).
+ */
+export type TypegenOccasion = 'dev' | 'build' | 'command';
+
+/**
+ * Where the route map should be written, or `null` when it should not be.
+ *
+ * The `typegen` option decides when it is set: `false` is off, `true` or an
+ * object is on, always. When it is not set, the default depends on what the
+ * map is written for:
+ *
+ * - `dev`: on for a project that lists `@vercube/client` or `vercube`. The
+ *   dev server runs the application either way, so the map comes for free,
+ *   and both packages bring the client the map is for.
+ * - `build`: on only for a project that lists `@vercube/client` itself.
+ *   Reading the routes of a build runs the built entry, which executes the
+ *   application: its top-level code, `setup`, `@Init` hooks, a queue consumer.
+ *   A project that installed the client asked for the route map. A project
+ *   that lists `vercube` got the client with everything else, and did not ask
+ *   for its code to run during a build.
+ * - `command`: on. `vercube typegen` is the request.
+ *
+ * Nobody gets a file that imports a package they do not have: without the
+ * client in reach, the default is off everywhere but under `command`.
  *
  * @param root - Project root
  * @param setting - The `typegen` option
- * @param force - Ignore whether the project depends on `@vercube/client`; `false` still wins
+ * @param occasion - What the map is written for
  * @returns Absolute path, or `null` when typegen is off
  */
-export function resolveTypegenOutput(root: string, setting: TypegenSetting, force = false): string | null {
+export function resolveTypegenOutput(root: string, setting: TypegenSetting, occasion: TypegenOccasion): string | null {
   if (setting === false) {
     return null;
   }
 
-  if (setting === undefined && !force && !dependsOnClient(root)) {
+  if (setting === undefined && occasion !== 'command' && !onByDefault(root, occasion)) {
     return null;
   }
 
@@ -477,7 +527,7 @@ export function resolveTypegenOutput(root: string, setting: TypegenSetting, forc
 export function createRouteTypesWriter(
   options: RouteTypesWriterOptions,
 ): (routes: TypegenRoute[], discovery?: TypegenDiscovery | null) => Promise<RouteTypesWrite> {
-  const { root, outFile, logger } = options;
+  const { root, outFile, logger, clientModule } = options;
   let warned: string | undefined;
   let warnedTypes = new Set<string>();
 
@@ -487,7 +537,8 @@ export function createRouteTypesWriter(
   // written when its content changes, and also when it was deleted.
   return async (routes, discovery) => {
     const controllers = await resolveControllers(routes, root, discovery);
-    const result = generateRouteTypes({ routes, controllers, outFile });
+    // read on every write: a dev server outlives a change of the project's dependencies
+    const result = generateRouteTypes({ routes, controllers, outFile, clientModule, moduleName: frameworkModuleNames(root) });
     const written = writeRouteTypes(outFile, result.code);
     const skipped = JSON.stringify(result.skipped);
 
@@ -615,20 +666,23 @@ export async function inspectEntry(
 }
 
 /**
+ * Whether typegen is on for a project that did not set the `typegen` option.
+ *
  * @param root - Project root
- * @returns True when its `package.json` lists `@vercube/client`
+ * @param occasion - What the map is written for, `dev` or `build`
+ * @returns True when the route map is written by default
  */
-function dependsOnClient(root: string): boolean {
-  try {
-    const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as Record<
-      string,
-      Record<string, string> | undefined
-    >;
-
-    return ['dependencies', 'devDependencies', 'peerDependencies'].some((key) => Boolean(pkg[key]?.['@vercube/client']));
-  } catch {
-    return false;
+function onByDefault(root: string, occasion: TypegenOccasion): boolean {
+  // The client under its own name, in the project's own `package.json`: the
+  // project asked for it. One listed by a workspace root above does not
+  // count, or every application of that workspace would run at build.
+  if (listsItself(root, '@vercube/client')) {
+    return true;
   }
+
+  // `vercube` brings the client to every project. That is reason enough to
+  // write the map where the application runs anyway, not to run it for the map.
+  return occasion === 'dev' && dependsOn(root, UMBRELLA_PACKAGE);
 }
 
 /**
@@ -931,26 +985,36 @@ interface ResolvedError {
  * is imported from wherever the controller file imports it, and from
  * `@vercube/core` only when the file does not know the name at all.
  *
+ * The two modules this function names itself go by the name the project has
+ * for them: the route table and the fallback say `@vercube/core`, which a
+ * project that only installs `vercube` cannot import.
+ *
  * @param route - The route
  * @param source - Its controller's source
+ * @param moduleName - The name the project knows a framework module by
  * @param warn - Reports an error that could not be imported
  * @returns The errors, in the order the route table lists them
  */
-function resolveThrows(route: TypegenRoute, source: ControllerSource, warn: (message: string) => void): ResolvedError[] {
+function resolveThrows(
+  route: TypegenRoute,
+  source: ControllerSource,
+  moduleName: (specifier: string) => string,
+  warn: (message: string) => void,
+): ResolvedError[] {
   const known = (name: string): TypegenImport | null | undefined =>
     source.types && Object.hasOwn(source.types, name) ? source.types[name] : undefined;
 
   return (route.throws ?? []).map(({ name, status, module }) => {
     // a bundler renames a class that collides with another
     const original = name.replace(/\$\d+$/, '');
-    let type: TypegenImport | null | undefined = module ? { module, name: original } : known(name);
+    let type: TypegenImport | null | undefined = module ? { module: moduleName(module), name: original } : known(name);
 
     if (type === undefined) {
       type = known(original);
     }
 
     if (type === undefined && CORE_ERRORS.has(original)) {
-      type = { module: '@vercube/core', name: original };
+      type = { module: moduleName('@vercube/core'), name: original };
     }
 
     if (!type) {

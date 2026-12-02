@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveTypegenOutput } from '@vercube/scan';
@@ -59,19 +59,19 @@ afterEach(() => {
 describe('resolveTypegenOutput', () => {
   it('is off unless the project depends on @vercube/client', () => {
     pkg({ '@vercube/core': '1' });
-    expect(resolveTypegenOutput(root, undefined)).toBeNull();
+    expect(resolveTypegenOutput(root, undefined, 'build')).toBeNull();
 
     pkg({ '@vercube/client': '1' });
-    expect(resolveTypegenOutput(root, undefined)).toBe(join(root, '.vercube/routes.d.ts'));
+    expect(resolveTypegenOutput(root, undefined, 'build')).toBe(join(root, '.vercube/routes.d.ts'));
   });
 
   it('follows build.typegen when it is set', () => {
     pkg({ '@vercube/client': '1' });
-    expect(resolveTypegenOutput(root, false)).toBeNull();
+    expect(resolveTypegenOutput(root, false, 'build')).toBeNull();
 
     pkg({});
-    expect(resolveTypegenOutput(root, true)).toBe(join(root, '.vercube/routes.d.ts'));
-    expect(resolveTypegenOutput(root, { output: 'web/api.d.ts' })).toBe(join(root, 'web/api.d.ts'));
+    expect(resolveTypegenOutput(root, true, 'build')).toBe(join(root, '.vercube/routes.d.ts'));
+    expect(resolveTypegenOutput(root, { output: 'web/api.d.ts' }, 'build')).toBe(join(root, 'web/api.d.ts'));
   });
 });
 
@@ -128,6 +128,19 @@ describe('watchRouteTypes', () => {
 
   it('is off when typegen is', () => {
     expect(watchRouteTypes(app())).toBeNull();
+  });
+
+  it('is on by default in a project that lists vercube: in dev the application runs anyway', async () => {
+    pkg({ vercube: '1' });
+
+    const onMessage = watchRouteTypes(app());
+
+    expect(onMessage).not.toBeNull();
+
+    await onMessage!(message(routes.slice(0, 1)));
+
+    expect(readFileSync(join(root, '.vercube/routes.d.ts'), 'utf8')).toContain("import type { RouteDef } from 'vercube/client';");
+    expect(watchRouteTypes(app({ typegen: false }))).toBeNull();
   });
 
   it('follows route, controller and output changes, writing only when the map differs', async () => {
@@ -245,5 +258,45 @@ describe('typegen from the built application', () => {
 
   it('stays off with typegen: false, even when forced', async () => {
     expect(await typegen(app({ typegen: false }), { routes, force: true })).toBeNull();
+  });
+
+  describe('after a build, by default', () => {
+    /** A built entry that leaves a trace of having run, then reports one route. */
+    const tracedEntry = (): void =>
+      fakeEntry(
+        `writeFileSync(${JSON.stringify(join(root, 'ran'))}, '');\nconst sections = { routes: { data: ${JSON.stringify(routes.slice(0, 1))} } };`,
+      );
+    const ran = (): boolean => existsSync(join(root, 'ran'));
+
+    it('does not run the application of a project that lists vercube', async () => {
+      // it did, before: `vercube build` executed top-level code, `setup` and
+      // `@Init` hooks of every project on vercube, to write a map nobody asked for
+      pkg({ vercube: '1' });
+      tracedEntry();
+
+      expect(await typegen(app())).toBeNull();
+      expect(ran()).toBe(false);
+      expect(existsSync(join(root, '.vercube/routes.d.ts'))).toBe(false);
+    });
+
+    it('runs it for a project that lists @vercube/client itself', async () => {
+      pkg({ vercube: '1', '@vercube/client': '1' });
+      tracedEntry();
+
+      expect((await typegen(app()))?.routes).toBe(1);
+      expect(ran()).toBe(true);
+    });
+
+    it('runs it for a project on vercube that sets build.typegen, or runs vercube typegen', async () => {
+      pkg({ vercube: '1' });
+      tracedEntry();
+
+      expect((await typegen(app({ typegen: true })))?.written).toBe(true);
+      expect(readFileSync(join(root, '.vercube/routes.d.ts'), 'utf8')).toContain("from 'vercube/client';");
+
+      rmSync(join(root, '.vercube'), { recursive: true });
+
+      expect((await typegen(app(), { force: true }))?.written).toBe(true);
+    });
   });
 });

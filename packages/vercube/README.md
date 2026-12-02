@@ -71,10 +71,12 @@ pnpm add @vercube/schema          # vercube/schema
 pnpm add -D @vercube/testing      # vercube/testing
 pnpm add -D @vercube/vite         # vercube/vite
 pnpm add -D @vercube/nitro        # vercube/nitro
-pnpm add -D @vercube/cli          # the vercube command
+pnpm add -D @vercube/cli          # the vercube command, at the version of vercube
 ```
 
 Importing the subpath of a peer that is not installed fails with an error that names the package to install.
+
+The `vercube` command (`vercube dev`, `vercube build`, `vercube typegen`) belongs to `@vercube/cli`. This package declares the same command and forwards it to `@vercube/cli`. Without `@vercube/cli` the command only says which version to install. A new project starts with `pnpm create vercube`.
 
 ## 🔁 `vercube` and `@vercube/*`
 

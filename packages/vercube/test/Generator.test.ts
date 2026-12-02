@@ -16,7 +16,9 @@ describe('the generator', () => {
     const { status, stdout, stderr } = runScript('generate.mjs', ['--check']);
 
     // on a failure the output says what differs and how to fix it
-    expect(`${stdout}${stderr}`.trim()).toBe('vercube: the entries and the exports map mirror the workspace packages');
+    expect(`${stdout}${stderr}`.trim()).toBe(
+      'vercube: the entries, the exports map and the commands mirror the workspace packages',
+    );
     expect(status).toBe(0);
   });
 
@@ -250,6 +252,109 @@ describe('the generator', () => {
         manifest.devDependencies['@vercube/fresh'] = 'workspace:*';
       });
       expect(generate('--check').status).toBe(0);
+    });
+
+    describe('with a package whose command is forwarded', () => {
+      const COMMAND = "#!/usr/bin/env node\nawait import('@vercube/cli');\n";
+
+      beforeEach(() => {
+        // its only export is its binary, so nothing of it is mirrored
+        addPackage('cli', { name: '@vercube/cli', bin: { vercube: './dist/index.mjs' }, exports: { '.': './dist/index.mjs' } });
+        edit('vercube', (manifest) => {
+          manifest.files = ['dist', 'bin'];
+          manifest.devDependencies['@vercube/cli'] = 'workspace:*';
+          manifest.peerDependencies['@vercube/cli'] = 'workspace:^';
+          manifest.peerDependenciesMeta['@vercube/cli'] = { optional: true };
+        });
+        write('packages/vercube/bin/vercube.mjs', COMMAND);
+      });
+
+      it('writes the command into the bin map and leaves its file alone', () => {
+        expect(generate('--check').output).toContain(
+          'the command "vercube" of package.json ("bin") should be "./bin/vercube.mjs"',
+        );
+        expect(generate().status).toBe(0);
+        expect(readManifest('vercube').bin).toEqual({ vercube: './bin/vercube.mjs' });
+        // written by hand: the generator owns `src`, not `bin`
+        expect(readFileSync(file('packages/vercube/bin/vercube.mjs'), 'utf8')).toBe(COMMAND);
+        expect(generate('--check').status).toBe(0);
+        // and no entry: importing the package runs its command line
+        expect(Object.keys(readManifest('vercube').exports)).not.toContain('./cli');
+      });
+
+      it('fails when the file of the command is missing, and writing does not make one up', () => {
+        rmSync(file('packages/vercube/bin/vercube.mjs'));
+
+        const { status, output } = generate();
+
+        expect(status).toBe(1);
+        expect(output).toContain('bin/vercube.mjs is missing: @vercube/cli has the command "vercube", which vercube forwards');
+      });
+
+      it('fails when the file is not a command that forwards to the package', () => {
+        generate();
+        write('packages/vercube/bin/vercube.mjs', "await import('@vercube/cli');\n");
+        expect(generate('--check').output).toContain('bin/vercube.mjs has to start with "#!/usr/bin/env node"');
+
+        write('packages/vercube/bin/vercube.mjs', "#!/usr/bin/env node\nconsole.log('hello');\n");
+        expect(generate('--check').output).toContain(
+          "bin/vercube.mjs has to forward to its package with `await import('@vercube/cli')`",
+        );
+      });
+
+      it('fails when the package gets a command vercube does not forward, or renames one', () => {
+        generate();
+        edit('cli', (manifest) => {
+          manifest.bin = { vc: './dist/index.mjs' };
+        });
+
+        const { status, output } = generate('--check');
+
+        expect(status).toBe(1);
+        expect(output).toContain('the command "vc" of package.json ("bin") should be "./bin/vc.mjs"');
+        expect(output).toContain('the command "vercube" of package.json ("bin") forwards to no package any more');
+        expect(output).toContain('bin/vc.mjs is missing');
+        expect(output).toContain('bin/vercube.mjs is not the command of a forwarded package');
+      });
+
+      it('fails when the commands would not be published, or their package not installed in the workspace', () => {
+        generate();
+        edit('vercube', (manifest) => {
+          manifest.files = ['dist'];
+          delete manifest.devDependencies['@vercube/cli'];
+        });
+
+        const { status, output } = generate('--check');
+
+        expect(status).toBe(1);
+        expect(output).toContain('"files" of package.json has to list "bin"');
+        expect(output).toContain('@vercube/cli owns the command "vercube", so it also has to be a devDependency');
+
+        edit('vercube', (manifest) => {
+          delete manifest.peerDependencies['@vercube/cli'];
+          delete manifest.peerDependenciesMeta['@vercube/cli'];
+        });
+        expect(generate('--check').output).toContain(
+          '@vercube/cli owns the command "vercube", so it has to be a dependency or an optional peer',
+        );
+      });
+
+      it('drops the bin map when no package has a command to forward', () => {
+        generate();
+        rmSync(file('packages/cli'), { recursive: true });
+        rmSync(file('packages/vercube/bin'), { recursive: true });
+        edit('vercube', (manifest) => {
+          delete manifest.devDependencies['@vercube/cli'];
+          delete manifest.peerDependencies['@vercube/cli'];
+          delete manifest.peerDependenciesMeta['@vercube/cli'];
+        });
+
+        expect(generate('--check').output).toContain(
+          'the command "vercube" of package.json ("bin") forwards to no package any more',
+        );
+        expect(generate().status).toBe(0);
+        expect(readManifest('vercube').bin).toBeUndefined();
+      });
     });
 
     it('fails when the dependency split names a package that is not mirrored', () => {

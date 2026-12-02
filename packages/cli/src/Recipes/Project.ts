@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { parseYAML, stringifyYAML } from 'confbox/yaml';
 import { builders, generateCode, parseModule } from 'magicast';
 import { getDefaultExportOptions } from 'magicast/helpers';
 import { dirname, isAbsolute, join, relative } from 'pathe';
 import { CliErrors } from '../Errors/Catalog';
+import { CORE, listedRange, UMBRELLA } from './Manifest';
 import type { RecipeTypes } from './RecipeTypes';
 
 /** A module parsed by magicast. */
@@ -27,6 +28,9 @@ const FULLSTACK_APP_DIR = 'apps/api';
 /** Where a fullstack template keeps the web app. */
 const FULLSTACK_WEB_DIR = 'apps/web';
 
+/** A version or a range of the registry, as opposed to a path, a link or a URL. */
+const REGISTRY_RANGE = /^(?:[\^~]?\d|[<>=*]|latest$|next$)/;
+
 /**
  * A project recipes are applied to: the files of a fresh template, or of an
  * existing application for `vercube add`.
@@ -46,7 +50,11 @@ export class Project {
   /** The web application of a fullstack project, null otherwise. */
   public readonly webDir: string | null;
 
-  /** The version `@vercube/*` packages are pinned to. */
+  /**
+   * The version `@vercube/*` packages are pinned to: the version of the CLI,
+   * or what the application's `vercube` is at when it lists that package next
+   * to `@vercube/core`.
+   */
   public readonly version: string;
 
   /** What changed, for the summary. */
@@ -62,16 +70,18 @@ export class Project {
   /** Each file's content before this project first changed it, `null` for a file it created. */
   private readonly fOriginals: Map<string, string | null> = new Map();
 
+  /** The directories this project created for its files, outermost first. */
+  private readonly fDirectories: string[] = [];
+
   /**
    * @param {string} root - The project root
    * @param {object} options - Project settings
-   * @param {string} options.version - The version `@vercube/*` packages are pinned to
+   * @param {string} options.version - The version `@vercube/*` packages are pinned to, unless the application also lists `vercube`
    * @param {string} [options.appDir] - The application, when it is not where the templates put it, such as `services/api` of a workspace
-   * @throws {RecipeError} When the directory holds no Vercube application
+   * @throws {RecipeError} When the directory holds no Vercube application, or one that installs the framework as `vercube` alone
    */
   constructor(root: string, options: { version: string; appDir?: string }) {
     this.root = root;
-    this.version = options.version;
 
     if (options.appDir) {
       this.appDir = options.appDir;
@@ -87,14 +97,37 @@ export class Project {
     }
 
     // a recipe must not wire Vercube into a package that is something else
-    const pkg = JSON.parse(readFileSync(join(this.appDir, 'package.json'), 'utf8')) as Record<
-      string,
-      Record<string, string> | undefined
-    >;
+    const pkg = JSON.parse(readFileSync(join(this.appDir, 'package.json'), 'utf8')) as Record<string, unknown>;
+    const umbrella = listedRange(pkg, UMBRELLA);
 
-    if (!pkg.dependencies?.['@vercube/core'] && !pkg.devDependencies?.['@vercube/core']) {
-      throw CliErrors.NOT_A_VERCUBE_PROJECT({ file: relative(root, join(this.appDir, 'package.json')) });
+    const file = relative(root, join(this.appDir, 'package.json'));
+
+    if (!umbrella && !listedRange(pkg, CORE)) {
+      throw CliErrors.NOT_A_VERCUBE_PROJECT({ file });
     }
+
+    // A recipe writes `@vercube/<module>` imports. An application that lists
+    // `vercube` alone cannot resolve those under a strict layout (pnpm), and
+    // listing the scoped packages for it is no way out: they would sit next to
+    // a range of `vercube`, and the first in-range move of that package (a
+    // `pnpm up`, a refreshed lockfile) leaves the files of the recipe on one
+    // core and the application's own `vercube` imports on another. That is a
+    // second container, in which injection fails without an error. So such an
+    // application is refused, before anything is written.
+    if (umbrella && !listedRange(pkg, CORE)) {
+      throw CliErrors.RECIPES_UNSUPPORTED_ON_VERCUBE({ file });
+    }
+
+    // An application that lists both names chose the scoped packages itself.
+    // `vercube` pins every module to its own version, so a module a recipe
+    // adds at the version of the CLI would be a second copy of that module,
+    // and of core and di with it, whenever the two versions differ. The
+    // packages follow `vercube`: the version that is installed, or, before the
+    // first install, the range the application asks of `vercube` itself.
+    const installed = umbrella ? installedManifest(this.appDir, UMBRELLA) : null;
+
+    this.version =
+      (installed?.version as string | undefined) ?? (umbrella && REGISTRY_RANGE.test(umbrella) ? umbrella : options.version);
   }
 
   /**
@@ -581,8 +614,9 @@ export class Project {
 
   /**
    * Puts every file this project changed back as it was, and removes the ones
-   * it created. Used when a recipe fails halfway, so a project is never left
-   * with some of a module's edits.
+   * it created, with the directories it created for them. Used when a recipe
+   * fails halfway, so a project is never left with some of a module's edits,
+   * nor with the empty directories of files that are gone again.
    *
    * @returns {string[]} The files that could not be restored
    */
@@ -603,6 +637,18 @@ export class Project {
     }
 
     this.fOriginals.clear();
+
+    // innermost first. Only a directory this project made, and only while it
+    // is empty: `rmdir` refuses one that holds something, which then is not ours
+    for (const directory of this.fDirectories.toReversed()) {
+      try {
+        rmdirSync(directory);
+      } catch {
+        // not empty, or gone already
+      }
+    }
+
+    this.fDirectories.length = 0;
 
     return failed;
   }
@@ -726,7 +772,7 @@ export class Project {
       this.fOriginals.set(path, exists ? readFileSync(path, 'utf8') : null);
     }
 
-    mkdirSync(dirname(path), { recursive: true });
+    this.makeDirectory(dirname(path));
     writeFileSync(path, content);
 
     const file = relative(this.root, path);
@@ -734,6 +780,46 @@ export class Project {
 
     if (!this.fSummary.created.includes(file) && !list.includes(file)) {
       list.push(file);
+    }
+  }
+
+  /**
+   * Creates a directory with the ones above it that are missing, and records
+   * each one it made for {@link Project.rollback}.
+   *
+   * @param {string} directory - Absolute path
+   * @returns {void}
+   */
+  private makeDirectory(directory: string): void {
+    const missing: string[] = [];
+
+    for (let current = directory; !existsSync(current) && dirname(current) !== current; current = dirname(current)) {
+      missing.unshift(current);
+    }
+
+    mkdirSync(directory, { recursive: true });
+    this.fDirectories.push(...missing);
+  }
+}
+
+/**
+ * Reads the `package.json` of an installed package, found the way Node finds
+ * it: through the `node_modules` of each directory up from the application.
+ *
+ * @param {string} from - The directory to start in
+ * @param {string} name - The package name
+ * @returns {Record<string, unknown> | null} The manifest, null when the package is not installed
+ */
+function installedManifest(from: string, name: string): Record<string, unknown> | null {
+  for (let dir = from; ; dir = dirname(dir)) {
+    const file = join(dir, 'node_modules', name, 'package.json');
+
+    if (existsSync(file)) {
+      return JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    }
+
+    if (dirname(dir) === dir) {
+      return null;
     }
   }
 }

@@ -8,7 +8,8 @@
 // marked: its mirror needs `export { default } from` as well.
 //
 // An export that is also the package's binary (`@vercube/cli`) is not mirrored:
-// importing it runs the command line and exports nothing.
+// importing it runs the command line and exports nothing. Its command is
+// forwarded instead (FORWARDED below): `vercube` declares the same command.
 //
 // The root entry (`vercube`) is the merge of ROOT below and is not in the list
 // as a mirror; the packages merged into it also keep their own subpath.
@@ -52,6 +53,43 @@ export const WITHOUT_ENTRY = {
   // its root export is its binary and its other exports are excluded above
   '@vercube/cli': 'provides the `vercube` command',
 };
+
+// Packages whose commands the umbrella forwards. For every command such a
+// package declares in `bin`, `vercube` declares the same name, as a file of a
+// few lines, `packages/vercube/bin/<command>.mjs`, that imports the package
+// (which runs its command line) and says what to install when it is missing.
+// The files are written by hand, since what they print is prose, and checked
+// by generate.mjs: a command without its file, or a file that is not one of
+// these commands, fails the build.
+export const FORWARDED = ['@vercube/cli'];
+
+/**
+ * The commands `vercube` forwards: one per `bin` entry of every forwarded
+ * package the workspace has.
+ *
+ * @param repo the workspace root (another one than this repository only in the tests)
+ */
+export function collectCommands(repo = REPO) {
+  const commands = [];
+
+  for (const dir of readdirSync(join(repo, 'packages')).toSorted()) {
+    const manifest = join(repo, 'packages', dir, 'package.json');
+    const pkg = existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : null;
+
+    if (!pkg || !FORWARDED.includes(pkg.name)) {
+      continue;
+    }
+
+    // `"bin": "./file"` is one command, named after the package without its scope
+    const bins = typeof pkg.bin === 'string' ? { [pkg.name.split('/').pop()]: pkg.bin } : (pkg.bin ?? {});
+
+    for (const name of Object.keys(bins)) {
+      commands.push({ name, package: pkg.name, file: `./bin/${name}.mjs` });
+    }
+  }
+
+  return commands;
+}
 
 /**
  * The file an export points to at run time. Only the two shapes the workspace

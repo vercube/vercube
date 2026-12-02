@@ -171,9 +171,12 @@ export async function configureViteDevServer(ctx: VercubePluginContext, server: 
 /**
  * Writes the `@vercube/client` route map from what the worker reports after
  * each reload. The writer skips reports whose route table did not change.
+ *
+ * The application runs in dev either way, so unless the `typegen` option says
+ * otherwise this is on for a project that lists `@vercube/client` or `vercube`.
  */
-function watchRouteTypes(ctx: VercubePluginContext, server: ViteDevServer): void {
-  const outFile = resolveTypegenOutput(ctx.root, ctx.pluginConfig.typegen);
+export function watchRouteTypes(ctx: VercubePluginContext, server: ViteDevServer): void {
+  const outFile = resolveTypegenOutput(ctx.root, ctx.pluginConfig.typegen, 'dev');
   if (!outFile || !ctx._envRunner) {
     return;
   }

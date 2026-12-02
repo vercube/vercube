@@ -75,8 +75,25 @@ describe('the errors of the CLI', () => {
 
     const foreign = thrown(() => new Project(template({ 'package.json': '{ "name": "other" }' }), { version: '1.0.0' }));
 
-    expect(foreign.message).toBe('package.json does not depend on @vercube/core. Run this in a Vercube project.');
+    expect(foreign.message).toBe('package.json depends on neither vercube nor @vercube/core. Run this in a Vercube project.');
     expect(getErrorGuidance(foreign)?.code).toBe('VERCUBE_CLI_NOT_A_VERCUBE_PROJECT');
+  });
+
+  it('describes a project on vercube alone, which recipes do not support yet', () => {
+    const lone = thrown(
+      () => new Project(template({ 'package.json': '{ "dependencies": { "vercube": "^1.6.0" } }' }), { version: '1.0.0' }),
+    );
+    const guidance = getErrorGuidance(lone);
+
+    expect(lone).toBeInstanceOf(RecipeError);
+    expect(lone.message).toBe(
+      'package.json depends on vercube without @vercube/core, and recipes do not support that yet. The modules are already installed with vercube: import them as vercube/<module>.',
+    );
+    expect(guidance?.code).toBe('VERCUBE_CLI_RECIPES_UNSUPPORTED_ON_VERCUBE');
+    // what to do instead, and that it is not for ever
+    expect(guidance?.fix).toContain('`vercube/<module>`');
+    expect(guidance?.fix).toContain('come with a later release');
+    expect(guidance?.why).toContain('second copy of core');
   });
 
   it('describes a default export a deploy recipe must not replace', () => {

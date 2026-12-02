@@ -20,9 +20,14 @@ const logger: RouteTypesWriterOptions['logger'] = {
  * are what they are at runtime. Controller files come from the `discovery`
  * section when the build has one, and from scanning the project otherwise.
  *
- * Off unless `build.typegen` is set or the project depends on
- * `@vercube/client`. Routes whose controller cannot be imported are left out
- * with one warning each, and the file is only rewritten when it changes.
+ * This is the build side of typegen: without `routes` it runs the built entry,
+ * and with it the code of the application. So it is off unless `build.typegen`
+ * is set, the project lists `@vercube/client` itself, or `force` is given
+ * (`vercube typegen`). Listing `vercube` is not enough here, although it brings
+ * the client: see `resolveTypegenOutput` in `@vercube/scan`.
+ *
+ * Routes whose controller cannot be imported are left out with one warning
+ * each, and the file is only rewritten when it changes.
  *
  * @param app - The devkit app, already built unless `routes` is given
  * @param options - Routes to use instead of running the app, and whether to force it on
@@ -33,7 +38,7 @@ export async function typegen(
   options: DevKitTypes.TypegenRunOptions = {},
 ): Promise<DevKitTypes.TypegenResult | null> {
   const root = app.config.build?.root ?? process.cwd();
-  const outFile = resolveTypegenOutput(root, app.config.build?.typegen, options.force);
+  const outFile = resolveTypegenOutput(root, app.config.build?.typegen, options.force ? 'command' : 'build');
 
   if (!outFile) {
     return null;
@@ -65,12 +70,15 @@ export async function typegen(
  * every save; the file is only rewritten when the map it would hold differs
  * from what is on disk.
  *
+ * The application runs here anyway, so unless `build.typegen` says otherwise
+ * this is on for a project that lists `@vercube/client` or `vercube`.
+ *
  * @param app - The devkit app
  * @returns A handler for worker messages, or `null` when typegen is off
  */
 export function watchRouteTypes(app: DevKitTypes.App): ((message: unknown) => Promise<void>) | null {
   const root = app.config.build?.root ?? process.cwd();
-  const outFile = resolveTypegenOutput(root, app.config.build?.typegen);
+  const outFile = resolveTypegenOutput(root, app.config.build?.typegen, 'dev');
 
   if (!outFile) {
     return null;
