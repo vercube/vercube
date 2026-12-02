@@ -104,7 +104,7 @@ describe('Project', () => {
       expect(dependencies(app)).toEqual({ ...BOTH, '@vercube/queue': '1.6.1', bullmq: '^6.0.0' });
     });
 
-    it('should pin an optional peer of vercube to the same version', () => {
+    it('should pin a development dependency to the version of vercube', () => {
       const app = umbrella(BOTH, { version: '1.6.1' });
 
       app.addDependencies({ '@vercube/testing': 'latest' }, { dev: true });
