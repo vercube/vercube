@@ -195,6 +195,7 @@ describe('headers of the request log', () => {
       value: {
         node: {
           req: {
+            httpVersionMajor: 1,
             headers: {
               'user-agent': 'node',
               authorization: 'Bearer secret',
@@ -218,6 +219,34 @@ describe('headers of the request log', () => {
 
     // the values of the Node object, not those of the `Headers` the request was built with
     expect(seen).toEqual({ 'user-agent': 'node', 'x-forwarded-for': '10.0.0.1, 10.0.0.2' });
+  });
+
+  it('leaves the header object of an HTTP/2 request alone, which holds the path with its query', async () => {
+    const incoming = request();
+    let seen: Record<string, string> | undefined;
+
+    Object.defineProperty(incoming, 'runtime', {
+      value: {
+        node: {
+          req: {
+            httpVersionMajor: 2,
+            headers: { ':path': '/orders?token=secret', ':method': 'GET', 'user-agent': 'node' },
+          },
+        },
+      },
+    });
+
+    await log(
+      {
+        drain: (context: { headers: Record<string, string> }) => {
+          seen = { ...context.headers };
+        },
+      },
+      incoming,
+    );
+
+    // the headers of the request itself, which has no pseudo-headers
+    expect(seen).toEqual({ 'user-agent': 'vitest', accept: 'application/json', 'x-request-id': 'req-1' });
   });
 
   it('does not walk the headers of a request nobody asks about', async () => {

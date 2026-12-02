@@ -112,7 +112,7 @@ const INSPECT = Symbol.for('nodejs.util.inspect.custom');
 
 /** The header object Node parsed for a request, where the server exposes it. */
 interface NodeRequest extends Request {
-  runtime?: { node?: { req?: { headers?: Record<string, string | string[] | undefined> } } };
+  runtime?: { node?: { req?: { httpVersionMajor?: number; headers?: Record<string, string | string[] | undefined> } } };
 }
 
 /**
@@ -141,7 +141,11 @@ interface NodeRequest extends Request {
  * @returns {Record<string, string>} The safe headers, extracted on demand
  */
 function lazyHeaders(request: Request): Record<string, string> {
-  let raw = (request as NodeRequest).runtime?.node?.req?.headers;
+  const incoming = (request as NodeRequest).runtime?.node?.req;
+  // HTTP/1 only. Over HTTP/2 Node keeps the pseudo-headers in that object, and
+  // `:path` is the whole target with its query string, which the `Headers` of
+  // the request leaves out and a log must not get by accident.
+  let raw = incoming?.httpVersionMajor === 1 ? incoming.headers : undefined;
   let headers = raw === undefined ? request.headers : undefined;
 
   const fill = (target: Record<string | symbol, unknown>): Record<string, string> => {

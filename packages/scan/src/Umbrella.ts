@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'pathe';
 
@@ -60,6 +60,18 @@ function isBoundary(directory: string, manifest: Manifest | null): boolean {
 }
 
 /**
+ * @param directory - Absolute path
+ * @returns Where it really is, or the path itself when it cannot be resolved
+ */
+function realPath(directory: string): string {
+  try {
+    return realpathSync(directory);
+  } catch {
+    return directory;
+  }
+}
+
+/**
  * Finds the `package.json` above a project that brings the framework into it:
  * the nearest one, above the root, that lists `vercube` or `@vercube/core`.
  *
@@ -70,13 +82,16 @@ function isBoundary(directory: string, manifest: Manifest | null): boolean {
  *
  * The walk ends at the root of the workspace or of the repository. A
  * `package.json` further up, in a home directory for one, is not part of the
- * project, and what it lists is not within reach of a strict layout.
+ * project, and what it lists is not within reach of a strict layout. A
+ * project in neither a workspace nor a repository has no such mark, and for
+ * it the walk goes on to the root of the file system.
  *
  * @param root - Project root
  * @returns The manifest, `null` when no directory up to that boundary lists the framework
  */
 function inheritedManifest(root: string): Manifest | null {
-  let directory = resolve(root);
+  // the real path: the directories above a symlink are not the ones Node walks for the files in it
+  let directory = realPath(resolve(root));
 
   // the project root can itself be the boundary: then there is nothing above to read
   if (isBoundary(directory, readManifest(resolve(directory, 'package.json')))) {
@@ -166,7 +181,8 @@ function umbrellaExports(root: string): Set<string> | null {
  * `package.json` that names neither, and it is still a project on `vercube`:
  * read from its own `package.json` only, the names would stay scoped, and the
  * built server would import a `@vercube/core` it cannot resolve. A scoped
- * package either of the two lists keeps its scoped name.
+ * package either of the two lists keeps its scoped name, except in a project
+ * that lists `vercube` itself: there only its own listings count.
  *
  * Code written into a project (a generated entry, a route map) has to import
  * the framework through this, or it names a package the project cannot see.
@@ -177,11 +193,18 @@ function umbrellaExports(root: string): Set<string> | null {
 export function frameworkModuleNames(root: string): (specifier: string) => string {
   const own = readManifest(resolve(root, 'package.json'));
   const inherited = inheritedManifest(root);
-  const listed = (name: string): boolean => lists(own, name) || lists(inherited, name);
 
-  if (!listed(UMBRELLA_PACKAGE)) {
+  if (!lists(own, UMBRELLA_PACKAGE) && !lists(inherited, UMBRELLA_PACKAGE)) {
     return (specifier) => specifier;
   }
+
+  // A project that lists `vercube` itself goes by its own scoped listings
+  // alone. A `@vercube/core` listed by the workspace root above it may be at
+  // another version than the one `vercube` pins: naming that one in generated
+  // code, next to application files that import `vercube`, is two cores.
+  const listed = lists(own, UMBRELLA_PACKAGE)
+    ? (name: string): boolean => lists(own, name)
+    : (name: string): boolean => lists(own, name) || lists(inherited, name);
 
   // not installed yet: the mapping rule alone decides
   const mirrored = umbrellaExports(root);

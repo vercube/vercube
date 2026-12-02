@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -161,6 +161,18 @@ describe('frameworkModuleNames', () => {
       expect(name('@vercube/core')).toBe('vercube/core');
     });
 
+    it('walks up from where the application really is, not from a link to it', () => {
+      const link = join(root, '..', `vercube-umbrella-link-${Date.now()}`);
+
+      symlinkSync(app, link);
+
+      try {
+        expect(frameworkModuleNames(link)('@vercube/core')).toBe('vercube/core');
+      } finally {
+        rmSync(link, { force: true });
+      }
+    });
+
     it('names the modules by their subpath of vercube, which is what resolves from apps/api', () => {
       // read from apps/api/package.json alone, this kept `@vercube/core`: the build
       // passed and the server it wrote died with ERR_MODULE_NOT_FOUND
@@ -191,9 +203,14 @@ describe('frameworkModuleNames', () => {
       manifest({ name: 'workspace', dependencies: { '@vercube/core': '1.6.0' } });
       manifest({ name: 'api', optionalDependencies: { vercube: '1.6.0' } }, app);
 
-      // the root's core is within reach, a module only vercube brings is not
-      expect(frameworkModuleNames(app)('@vercube/core')).toBe('@vercube/core');
+      // the application lists vercube itself, so only its own listings keep a scoped name: the
+      // root's core may be at another version than the one vercube pins, which would be two cores
+      expect(frameworkModuleNames(app)('@vercube/core')).toBe('vercube/core');
       expect(frameworkModuleNames(app)('@vercube/queue')).toBe('vercube/queue');
+
+      manifest({ name: 'api', dependencies: { vercube: '1.6.0', '@vercube/core': '1.6.0' } }, app);
+
+      expect(frameworkModuleNames(app)('@vercube/core')).toBe('@vercube/core');
     });
 
     it('passes over a package.json on the way that does not parse, or is no object', () => {
