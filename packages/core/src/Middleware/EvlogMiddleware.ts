@@ -134,8 +134,10 @@ interface NodeRequest extends Request {
  *
  * Until they are read the proxy holds on to where the headers come from, and a
  * drain may keep its context for seconds before it sends a batch. So it holds
- * the headers alone, never the request: on Node the header object the server
- * parsed, which is also read without building a `Headers` from it.
+ * the headers alone where it can: over HTTP/1 on Node the header object the
+ * server parsed, which is also read without building a `Headers` from it.
+ * Over HTTP/2 on Node it holds the `Headers` of the request, which reads from
+ * the Node request and so keeps that one alive until the headers are read.
  *
  * @param {Request} request - The request
  * @returns {Record<string, string>} The safe headers, extracted on demand

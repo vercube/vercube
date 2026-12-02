@@ -191,8 +191,11 @@ function umbrellaExports(root: string): Set<string> | null {
  * @returns The specifier to import for a given one
  */
 export function frameworkModuleNames(root: string): (specifier: string) => string {
-  const own = readManifest(resolve(root, 'package.json'));
-  const inherited = inheritedManifest(root);
+  // one root for all three lookups: reached through a link, `vercube` would be
+  // looked for above the link, where it is not installed
+  const project = realPath(resolve(root));
+  const own = readManifest(resolve(project, 'package.json'));
+  const inherited = inheritedManifest(project);
 
   if (!lists(own, UMBRELLA_PACKAGE) && !lists(inherited, UMBRELLA_PACKAGE)) {
     return (specifier) => specifier;
@@ -207,7 +210,7 @@ export function frameworkModuleNames(root: string): (specifier: string) => strin
     : (name: string): boolean => lists(own, name) || lists(inherited, name);
 
   // not installed yet: the mapping rule alone decides
-  const mirrored = umbrellaExports(root);
+  const mirrored = umbrellaExports(project);
 
   return (specifier) => {
     const [, name, tail = ''] = SCOPED.exec(specifier) ?? [];

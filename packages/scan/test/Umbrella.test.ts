@@ -171,10 +171,16 @@ describe('frameworkModuleNames', () => {
     it('walks up from where the application really is, not from a link to it', () => {
       const link = join(root, '..', `vercube-umbrella-link-${Date.now()}`);
 
-      symlinkSync(app, link);
+      installUmbrella(['./core']);
+      // a junction on Windows, where a symlink to a directory needs a privilege
+      symlinkSync(app, link, 'junction');
 
       try {
-        expect(frameworkModuleNames(link)('@vercube/core')).toBe('vercube/core');
+        const name = frameworkModuleNames(link);
+
+        expect(name('@vercube/core')).toBe('vercube/core');
+        // the `vercube` installed above the application has no `./queue`: a walk from the link misses that one
+        expect(name('@vercube/queue')).toBe('@vercube/queue');
       } finally {
         rmSync(link, { force: true });
       }

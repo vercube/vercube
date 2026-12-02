@@ -55,7 +55,7 @@ export interface VercubePluginConfig {
    * The default, when the option is not set:
    *
    * - In dev: on for a project whose `package.json` lists `@vercube/client`
-   *   or `vercube`.
+   *   or `vercube`, or whose workspace root lists `vercube`.
    * - After `vite build`: on only for a project that lists `@vercube/client`
    *   itself. Writing the map there runs the built server once to read its
    *   routes, which executes the application (top-level code, `setup`,
