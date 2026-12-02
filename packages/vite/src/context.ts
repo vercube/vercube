@@ -44,6 +44,10 @@ export async function setupContext(ctx: VercubePluginContext, options: { root: s
   ctx.root = ctx.pluginConfig.rootDir ? resolveFrom(options.root, ctx.pluginConfig.rootDir) : options.root;
   ctx.dev = options.dev;
   ctx.serverEntry = serverEntryPath(ctx.root);
+  // Decided once, when the plugin is set up: the server entry that imports it
+  // is written once too, and a manifest that changes its dependencies while
+  // the dev server runs needs a restart anyway. The route map re-reads the
+  // manifest on every write, which costs it nothing.
   ctx.coreModule = frameworkModuleNames(ctx.root)('@vercube/core');
   // A project with an `index.html` has a frontend Vite serves in dev; the built
   // server then serves it from `CLIENT_OUT_DIR` in production.

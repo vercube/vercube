@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PACKAGE, REPO, TIMEOUT } from './Utils';
 
 const manifest = JSON.parse(readFileSync(join(PACKAGE, 'package.json'), 'utf8')) as {
+  version: string;
   bin: Record<string, string>;
   files: string[];
 };
@@ -49,7 +50,7 @@ describe('the vercube command', () => {
     project = mkdtempSync(join(tmpdir(), 'vercube-bin-'));
     mkdirSync(join(project, 'node_modules/vercube/bin'), { recursive: true });
     copyFileSync(join(PACKAGE, manifest.bin.vercube), join(project, 'node_modules/vercube/bin/vercube.mjs'));
-    write('node_modules/vercube/package.json', JSON.stringify({ name: 'vercube', type: 'module' }));
+    write('node_modules/vercube/package.json', JSON.stringify({ name: 'vercube', version: manifest.version, type: 'module' }));
   });
 
   afterEach(() => {
@@ -68,7 +69,8 @@ describe('the vercube command', () => {
     expect(status).toBe(1);
     expect(stdout).toBe('');
     expect(stderr).toContain('The vercube command needs @vercube/cli, which is not installed');
-    expect(stderr).toContain('pnpm add -D @vercube/cli');
+    // at the version of this package: a newer command line would bring a second core
+    expect(stderr).toContain(`pnpm add -D @vercube/cli@${manifest.version}`);
     expect(stderr).toContain('pnpm create vercube');
     // the hint, not a stack trace
     expect(stderr).not.toContain('ERR_MODULE_NOT_FOUND');

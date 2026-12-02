@@ -7,6 +7,8 @@
 // `@vercube/cli` declares the same command. Whichever of the two a package
 // manager links, the command line that runs is the one of `@vercube/cli`.
 
+import { createRequire } from 'node:module';
+
 try {
   // importing the package runs the command line with the arguments of this process
   await import('@vercube/cli');
@@ -19,11 +21,15 @@ try {
     throw error;
   }
 
+  // The version of this package: a newer `@vercube/cli` would bring a second
+  // copy of core next to the one `vercube` pins.
+  const { version } = createRequire(import.meta.url)('../package.json');
+
   console.error(
     [
-      'The vercube command needs @vercube/cli, which is not installed. Add it to the project:',
+      `The vercube command needs @vercube/cli, which is not installed. Add @vercube/cli@${version} to the development dependencies of the project, for example:`,
       '',
-      '  pnpm add -D @vercube/cli',
+      `  pnpm add -D @vercube/cli@${version}`,
       '',
       'To start a new project instead, run `pnpm create vercube`.',
     ].join('\n'),

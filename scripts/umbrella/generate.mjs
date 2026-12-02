@@ -184,7 +184,8 @@ export function verify(repo = REPO) {
       split.push(
         `${path} is missing: ${command.package} has the command "${command.name}", which ${UMBRELLA} forwards. Write it by hand, like the other files of packages/${UMBRELLA}/bin`,
       );
-    } else if (!code.startsWith('#!/usr/bin/env node\n')) {
+    } else if (!/^#!\/usr\/bin\/env node\r?\n/.test(code)) {
+      // `\r?`: a checkout that converts line endings still has the line
       split.push(`${path} has to start with "#!/usr/bin/env node": it is run as a command`);
     } else if (!code.includes(`import('${command.package}')`)) {
       split.push(`${path} has to forward to its package with \`await import('${command.package}')\``);

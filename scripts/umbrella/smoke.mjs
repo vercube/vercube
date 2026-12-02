@@ -752,11 +752,7 @@ try {
     const mapped =
       routeTypes.includes(`import type { RouteDef } from '${UMBRELLA}/client';`) && !routeTypes.includes('@vercube/');
 
-    check(
-      `vite dev: the route map imports the client as ${UMBRELLA}/client`,
-      mapped,
-      mapped ? '' : routeTypes || 'not written',
-    );
+    check(`vite dev: the route map imports the client as ${UMBRELLA}/client`, mapped, mapped ? '' : routeTypes || 'not written');
 
     // At build it is off by default: writing the map there means running the
     // built server, and a project that lists `vercube` did not ask for that.
@@ -818,8 +814,7 @@ try {
 
     // the build passed before as well: what it wrote imported `@vercube/core`,
     // which nothing above apps/api lists, and died when it was started
-    const unscoped =
-      memberBuild.status === 0 && /['"]vercube\/core['"]/.test(memberEntry) && !/['"]@vercube\//.test(memberEntry);
+    const unscoped = memberBuild.status === 0 && /['"]vercube\/core['"]/.test(memberEntry) && !/['"]@vercube\//.test(memberEntry);
 
     check(
       'vite build: the built server imports the framework as vercube, not as @vercube/*',

@@ -76,7 +76,7 @@ pnpm add -D @vercube/cli          # the vercube command
 
 Importing the subpath of a peer that is not installed fails with an error that names the package to install.
 
-The `vercube` command (`vercube dev`, `vercube build`, `vercube add`) belongs to `@vercube/cli`. This package declares the same command and forwards it, so the scripts of a project work with either one installed first. Without `@vercube/cli` the command only says what to install. A new project starts with `pnpm create vercube`.
+The `vercube` command (`vercube dev`, `vercube build`, `vercube add`) belongs to `@vercube/cli`. This package declares the same command and forwards it to `@vercube/cli`. Without `@vercube/cli` the command only says which version to install. A new project starts with `pnpm create vercube`.
 
 ## 🔁 `vercube` and `@vercube/*`
 
