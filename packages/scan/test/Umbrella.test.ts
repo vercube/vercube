@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { dependsOn, frameworkModuleNames } from '../src/Umbrella';
+import { dependsOn, frameworkModuleNames, listsItself } from '../src/Umbrella';
 
 let root: string;
 
@@ -49,7 +49,7 @@ describe('dependsOn', () => {
     expect(['a', 'b', 'c', 'd', 'e'].map((name) => dependsOn(root, name))).toEqual([true, true, true, true, false]);
   });
 
-  it('reads the package.json that brings the framework, which can be above the root', () => {
+  it('counts the package.json above that brings the framework next to the own one', () => {
     const app = join(root, 'apps/api');
 
     manifest({ devDependencies: { vercube: '1.6.0', '@vercube/client': '1.6.0' } });
@@ -57,8 +57,37 @@ describe('dependsOn', () => {
 
     expect(dependsOn(app, 'vercube')).toBe(true);
     expect(dependsOn(app, '@vercube/client')).toBe(true);
-    // decided by one package.json: the application's own is not the one that brings the framework
-    expect(dependsOn(app, 'zod')).toBe(false);
+    expect(dependsOn(app, 'zod')).toBe(true);
+    // what the application asked for itself is another question
+    expect(listsItself(app, '@vercube/client')).toBe(false);
+    expect(listsItself(app, 'zod')).toBe(true);
+  });
+
+  it.each([
+    ['a pnpm workspace', (directory: string): void => writeFileSync(join(directory, 'pnpm-workspace.yaml'), 'packages: []\n')],
+    ['a repository', (directory: string): void => mkdirSync(join(directory, '.git'))],
+    ['an npm workspace', (directory: string): void => manifest({ private: true, workspaces: ['apps/*'] }, directory)],
+  ])('does not look above the root of %s', (_name, mark) => {
+    const workspace = join(root, 'code/workspace');
+    const app = join(workspace, 'apps/api');
+
+    // a stray package.json far above, in a home directory for one
+    manifest({ dependencies: { vercube: '1.6.0' } });
+    mkdirSync(workspace, { recursive: true });
+    mark(workspace);
+    manifest({ name: 'api' }, app);
+
+    expect(dependsOn(app, 'vercube')).toBe(false);
+    expect(frameworkModuleNames(app)('@vercube/core')).toBe('@vercube/core');
+  });
+
+  it('still reads the root of the workspace itself', () => {
+    const app = join(root, 'apps/api');
+
+    manifest({ private: true, workspaces: ['apps/*'], dependencies: { vercube: '1.6.0' } });
+    manifest({ name: 'api' }, app);
+
+    expect(dependsOn(app, 'vercube')).toBe(true);
   });
 
   it('reads the own package.json of a project no directory above brings the framework into', () => {
@@ -122,6 +151,16 @@ describe('frameworkModuleNames', () => {
       manifest({ name: 'api', private: true, devDependencies: { vite: '^8.0.0' } }, app);
     });
 
+    it('keeps the scoped name of a package the application lists itself', () => {
+      manifest({ name: 'api', private: true, dependencies: { '@vercube/client': '1.6.0', '@vercube/queue': '1.6.0' } }, app);
+
+      const name = frameworkModuleNames(app);
+
+      expect(name('@vercube/client')).toBe('@vercube/client');
+      expect(name('@vercube/queue')).toBe('@vercube/queue');
+      expect(name('@vercube/core')).toBe('vercube/core');
+    });
+
     it('names the modules by their subpath of vercube, which is what resolves from apps/api', () => {
       // read from apps/api/package.json alone, this kept `@vercube/core`: the build
       // passed and the server it wrote died with ERR_MODULE_NOT_FOUND
@@ -140,18 +179,21 @@ describe('frameworkModuleNames', () => {
       expect(name('@vercube/devkit')).toBe('@vercube/devkit');
     });
 
-    it('goes by the nearest package.json that lists the framework', () => {
+    it('goes by both: what the application lists itself and what the workspace root brings', () => {
       // an application on the scoped packages inside a workspace whose root has vercube
       manifest({ name: 'api', dependencies: { '@vercube/core': '1.6.0' } }, app);
 
       expect(frameworkModuleNames(app)('@vercube/core')).toBe('@vercube/core');
-      expect(frameworkModuleNames(app)('@vercube/client')).toBe('@vercube/client');
+      // not listed by either, so under a strict layout only the subpath of the root's vercube resolves
+      expect(frameworkModuleNames(app)('@vercube/client')).toBe('vercube/client');
 
       // and the other way around
       manifest({ name: 'workspace', dependencies: { '@vercube/core': '1.6.0' } });
       manifest({ name: 'api', optionalDependencies: { vercube: '1.6.0' } }, app);
 
-      expect(frameworkModuleNames(app)('@vercube/core')).toBe('vercube/core');
+      // the root's core is within reach, a module only vercube brings is not
+      expect(frameworkModuleNames(app)('@vercube/core')).toBe('@vercube/core');
+      expect(frameworkModuleNames(app)('@vercube/queue')).toBe('vercube/queue');
     });
 
     it('passes over a package.json on the way that does not parse, or is no object', () => {

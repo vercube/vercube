@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'pathe';
 
@@ -44,48 +44,87 @@ function lists(manifest: Manifest | null, name: string): boolean {
 }
 
 /**
- * Finds the `package.json` that says how a project installs the framework: the
- * nearest one, from the root upwards, that lists `vercube` or `@vercube/core`.
+ * Whether a directory is where a workspace or a repository starts: nothing
+ * above it belongs to the project.
  *
- * That is not always the one in the root. In a workspace the framework can be
- * a dependency of the workspace root while the application lives in
- * `apps/api`, with a `package.json` of its own that names neither. Node finds
- * the package from there all the same, by walking up to the `node_modules` of
- * the workspace root, so the `package.json` to read is the one next to it.
+ * @param directory - Absolute path
+ * @param manifest - Its `package.json`, when it has one
+ * @returns True for the root of a pnpm, npm or yarn workspace and for the root of a repository
+ */
+function isBoundary(directory: string, manifest: Manifest | null): boolean {
+  return (
+    manifest?.workspaces !== undefined ||
+    existsSync(resolve(directory, 'pnpm-workspace.yaml')) ||
+    existsSync(resolve(directory, '.git'))
+  );
+}
+
+/**
+ * Finds the `package.json` above a project that brings the framework into it:
+ * the nearest one, above the root, that lists `vercube` or `@vercube/core`.
  *
- * A `package.json` on the way that is missing or does not parse is passed
- * over. When no directory up to the root of the file system lists the
- * framework, the project's own `package.json` is what there is to read.
+ * In a workspace the framework can be a dependency of the workspace root while
+ * the application lives in `apps/api`, with a `package.json` of its own that
+ * names neither. Node finds the package from there all the same, by walking up
+ * to the `node_modules` of the workspace root.
+ *
+ * The walk ends at the root of the workspace or of the repository. A
+ * `package.json` further up, in a home directory for one, is not part of the
+ * project, and what it lists is not within reach of a strict layout.
  *
  * @param root - Project root
- * @returns The manifest to decide from, `null` when there is none to read
+ * @returns The manifest, `null` when no directory up to that boundary lists the framework
  */
-function frameworkManifest(root: string): Manifest | null {
-  for (let directory = resolve(root); ; directory = dirname(directory)) {
+function inheritedManifest(root: string): Manifest | null {
+  let directory = resolve(root);
+
+  // the project root can itself be the boundary: then there is nothing above to read
+  if (isBoundary(directory, readManifest(resolve(directory, 'package.json')))) {
+    return null;
+  }
+
+  while (dirname(directory) !== directory) {
+    directory = dirname(directory);
+
     const manifest = readManifest(resolve(directory, 'package.json'));
 
     if (lists(manifest, UMBRELLA_PACKAGE) || lists(manifest, CORE_PACKAGE)) {
       return manifest;
     }
 
-    if (dirname(directory) === directory) {
-      return readManifest(resolve(root, 'package.json'));
+    if (isBoundary(directory, manifest)) {
+      return null;
     }
   }
+
+  return null;
 }
 
 /**
- * Whether a project lists a package: in `dependencies`, `devDependencies`,
- * `peerDependencies` or `optionalDependencies` of the `package.json` that
- * brings the framework into it, which in a workspace can be one above the
- * project root (see {@link frameworkModuleNames}).
+ * Whether a project lists a package in its own `package.json`: in
+ * `dependencies`, `devDependencies`, `peerDependencies` or
+ * `optionalDependencies`. What a directory above lists does not count here:
+ * this is what the project asked for itself.
  *
  * @param root - Project root
  * @param name - The package
  * @returns True when it is listed
  */
+export function listsItself(root: string, name: string): boolean {
+  return lists(readManifest(resolve(root, 'package.json')), name);
+}
+
+/**
+ * Whether a package is within reach of a project: listed in its own
+ * `package.json`, or in the one above it that brings the framework into a
+ * workspace (see {@link inheritedManifest}).
+ *
+ * @param root - Project root
+ * @param name - The package
+ * @returns True when one of the two lists it
+ */
 export function dependsOn(root: string, name: string): boolean {
-  return lists(frameworkManifest(root), name);
+  return listsItself(root, name) || lists(inheritedManifest(root), name);
 }
 
 /**
@@ -121,13 +160,13 @@ function umbrellaExports(root: string): Set<string> | null {
  * scoped package `vercube` does not mirror (`@vercube/devkit`), and every name
  * in a project that does not depend on `vercube`.
  *
- * What the project lists is read from the nearest `package.json`, from the
- * root upwards, that lists `vercube` or `@vercube/core`, and from that one
- * alone. In a workspace that declares `vercube` in its root, an application in
- * `apps/api` has a `package.json` that names neither, and it is still a
- * project on `vercube`: read from its own `package.json` only, the names would
- * stay scoped, and the built server would import a `@vercube/core` it cannot
- * resolve.
+ * What the project lists is its own `package.json` together with the one
+ * above it that brings the framework into a workspace. In a workspace that
+ * declares `vercube` in its root, an application in `apps/api` has a
+ * `package.json` that names neither, and it is still a project on `vercube`:
+ * read from its own `package.json` only, the names would stay scoped, and the
+ * built server would import a `@vercube/core` it cannot resolve. A scoped
+ * package either of the two lists keeps its scoped name.
  *
  * Code written into a project (a generated entry, a route map) has to import
  * the framework through this, or it names a package the project cannot see.
@@ -136,9 +175,11 @@ function umbrellaExports(root: string): Set<string> | null {
  * @returns The specifier to import for a given one
  */
 export function frameworkModuleNames(root: string): (specifier: string) => string {
-  const manifest = frameworkManifest(root);
+  const own = readManifest(resolve(root, 'package.json'));
+  const inherited = inheritedManifest(root);
+  const listed = (name: string): boolean => lists(own, name) || lists(inherited, name);
 
-  if (!lists(manifest, UMBRELLA_PACKAGE)) {
+  if (!listed(UMBRELLA_PACKAGE)) {
     return (specifier) => specifier;
   }
 
@@ -148,7 +189,7 @@ export function frameworkModuleNames(root: string): (specifier: string) => strin
   return (specifier) => {
     const [, name, tail = ''] = SCOPED.exec(specifier) ?? [];
 
-    if (!name || lists(manifest, `@vercube/${name}`) || mirrored?.has(`./${name}${tail}`) === false) {
+    if (!name || listed(`@vercube/${name}`) || mirrored?.has(`./${name}${tail}`) === false) {
       return specifier;
     }
 

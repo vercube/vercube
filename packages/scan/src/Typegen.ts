@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'pathe';
 import { glob } from 'tinyglobby';
 import { ScanErrors } from './Errors/Catalog';
 import { GLOB_SCAN_PATTERN } from './Scan';
-import { dependsOn, frameworkModuleNames, UMBRELLA_PACKAGE } from './Umbrella';
+import { dependsOn, frameworkModuleNames, listsItself, UMBRELLA_PACKAGE } from './Umbrella';
 import type { ScanLogger } from './Types';
 
 /**
@@ -673,8 +673,10 @@ export async function inspectEntry(
  * @returns True when the route map is written by default
  */
 function onByDefault(root: string, occasion: TypegenOccasion): boolean {
-  // the client under its own name: the project asked for it
-  if (dependsOn(root, '@vercube/client')) {
+  // The client under its own name, in the project's own `package.json`: the
+  // project asked for it. One listed by a workspace root above does not
+  // count, or every application of that workspace would run at build.
+  if (listsItself(root, '@vercube/client')) {
     return true;
   }
 

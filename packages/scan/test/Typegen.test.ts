@@ -528,6 +528,31 @@ describe('resolveTypegenOutput', () => {
     expect(resolveTypegenOutput(app, undefined, 'dev')).toBe(join(app, '.vercube/routes.d.ts'));
     expect(resolveTypegenOutput(app, undefined, 'build')).toBeNull();
   });
+
+  it('is on for an application that lists the client itself, whatever the workspace root lists', () => {
+    // read from the root alone, the listing of the application was ignored and its map went stale
+    write('package.json', JSON.stringify({ private: true, dependencies: { '@vercube/core': '1.6.0' } }));
+    write('apps/api/package.json', JSON.stringify({ name: 'api', dependencies: { '@vercube/client': '1.6.0' } }));
+
+    const app = join(root, 'apps/api');
+
+    expect(resolveTypegenOutput(app, undefined, 'dev')).toBe(join(app, '.vercube/routes.d.ts'));
+    expect(resolveTypegenOutput(app, undefined, 'build')).toBe(join(app, '.vercube/routes.d.ts'));
+  });
+
+  it('is off for an application whose workspace root lists the client and which does not', () => {
+    // the root asked for nothing on behalf of every application below it: a build must not start them all
+    write(
+      'package.json',
+      JSON.stringify({ private: true, dependencies: { '@vercube/core': '1.6.0', '@vercube/client': '1.6.0' } }),
+    );
+    write('apps/api/package.json', JSON.stringify({ name: 'api' }));
+
+    const app = join(root, 'apps/api');
+
+    expect(resolveTypegenOutput(app, undefined, 'dev')).toBeNull();
+    expect(resolveTypegenOutput(app, undefined, 'build')).toBeNull();
+  });
 });
 
 describe('resolveControllers', () => {
