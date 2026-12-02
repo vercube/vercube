@@ -1,3 +1,4 @@
+import { getErrorGuidance } from '@vercube/di';
 import { relative, resolve } from 'pathe';
 import { hasTTY, isCI } from 'std-env';
 import { version } from '../../package.json';
@@ -96,7 +97,10 @@ export class AddCommand extends BaseCommand {
       );
     } catch (error) {
       if (error instanceof RecipeError) {
-        logger.error(error.message);
+        const guidance = getErrorGuidance(error);
+
+        // what to do about it is part of the answer: the message alone names the problem
+        logger.error(guidance?.fix ? `${error.message}\n\n  ${guidance.fix}\n\n  ${guidance.code}` : error.message);
         process.exit(1);
       }
 

@@ -9,8 +9,10 @@ export const CORE = '@vercube/core';
 
 /**
  * Where a `package.json` lists what the package depends on. All four count,
- * the same four `@vercube/scan` reads for the build: a project the build takes
- * for a Vercube application must not be something else to `vercube add`.
+ * the same four `@vercube/scan` reads for the build. The build also looks at
+ * the `package.json` of a workspace root above the application, which a recipe
+ * does not: it changes the application's own `package.json`, so that is the
+ * one that has to list the framework.
  */
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const;
 
