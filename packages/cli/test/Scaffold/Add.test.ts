@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'pathe';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RECIPES } from '../../src/Recipes/Catalog';
@@ -41,6 +41,18 @@ const options = (root: string, overrides: Partial<AddOptions> = {}): AddOptions 
   install: false,
   ...overrides,
 });
+
+/**
+ * Everything in a directory: each file with its content, and each directory,
+ * which an empty one would otherwise not show.
+ */
+const snapshot = (root: string): Record<string, string | null> =>
+  Object.fromEntries(
+    readdirSync(root, { recursive: true, withFileTypes: true })
+      .map((entry) => [join(entry.parentPath, entry.name), entry.isDirectory()] as const)
+      .toSorted(([a], [b]) => a.localeCompare(b))
+      .map(([path, isDirectory]) => [path.slice(root.length + 1), isDirectory ? null : readFileSync(path, 'utf8')]),
+  );
 
 describe('addModules', () => {
   it('should add a module with its answers from flags', async () => {
@@ -192,13 +204,16 @@ describe('addModules', () => {
   });
 
   it('should refuse a project that pins vercube to another version', async () => {
-    const root = project({ 'package.json': JSON.stringify({ dependencies: { vercube: '1.3.3' } }) });
+    // next to `@vercube/core`: a project on `vercube` alone is refused before its version is looked at
+    const root = project({ 'package.json': JSON.stringify({ dependencies: { '@vercube/core': '1.5.0', vercube: '1.3.3' } }) });
 
     await expect(addModules(['schema'], options(root))).rejects.toThrow('uses vercube 1.3.3, this CLI is 1.5.0');
   });
 
-  it('should add a module to a project that only depends on vercube, at the version of vercube', async () => {
-    // before: "package.json does not depend on @vercube/core", so nothing could be added to such a project
+  it('should refuse a project that depends on vercube without @vercube/core, and change nothing in it', async () => {
+    // A project set up by hand on `vercube`. Before, `add` went ahead: it listed
+    // `@vercube/core`, `di` and `queue` next to a range of vercube, or, without a
+    // `src/boot/Container.ts`, stopped halfway and left three empty directories.
     const root = project({
       'package.json': JSON.stringify({
         name: 'app',
@@ -206,29 +221,51 @@ describe('addModules', () => {
         devDependencies: { '@vercube/cli': '^1.5.0' },
       }),
       'vercube.config.ts': "import { defineConfig } from 'vercube';\n\nexport default defineConfig({});\n",
-      'src/boot/Container.ts':
-        "import { Container } from 'vercube';\n\nexport function useContainer(container: Container): void {}\n",
-      // resolved to a newer release than the CLI that runs (1.5.0)
-      'node_modules/vercube/package.json': JSON.stringify({
-        name: 'vercube',
-        version: '1.5.1',
-        dependencies: { '@vercube/core': '1.5.1', '@vercube/di': '1.5.1', '@vercube/queue': '1.5.1' },
+      'src/index.ts': "import { createApp } from 'vercube';\n\nconst app = await createApp();\n\nawait app.listen();\n",
+      'src/boot/Container.ts': null,
+      'src/controller/FooController.ts': null,
+      'node_modules/vercube/package.json': JSON.stringify({ name: 'vercube', version: '1.5.1' }),
+    });
+    const before = snapshot(root);
+
+    await expect(addModules(['queue'], options(root, { flags: { queue: 'memory' } }))).rejects.toThrow(
+      'package.json depends on vercube without @vercube/core, and recipes do not support that yet. The modules are already installed with vercube: import them as vercube/<module>.',
+    );
+
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  it('should follow the version of vercube in a project that lists it next to @vercube/core', async () => {
+    const root = project({
+      'package.json': JSON.stringify({
+        name: 'app',
+        dependencies: { '@vercube/core': '^1.5.0', '@vercube/di': '^1.5.0', vercube: '^1.5.0' },
       }),
+      // resolved to a newer release than the CLI that runs (1.5.0)
+      'node_modules/vercube/package.json': JSON.stringify({ name: 'vercube', version: '1.5.1' }),
     });
     const summary = await addModules(['queue'], options(root, { flags: { queue: 'memory' } }));
-    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 
-    expect(summary.applied).toEqual(['queue']);
-    // the module and what the files of the recipe import, all at the version vercube brings them at
-    expect(pkg.dependencies).toEqual({
-      '@vercube/core': '1.5.1',
-      '@vercube/di': '1.5.1',
+    expect(summary.dependencies).toEqual(['@vercube/queue']);
+    expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).dependencies).toEqual({
+      '@vercube/core': '^1.5.0',
+      '@vercube/di': '^1.5.0',
       '@vercube/queue': '1.5.1',
       vercube: '^1.5.0',
     });
-    expect(summary.dependencies.toSorted()).toEqual(['@vercube/core', '@vercube/di', '@vercube/queue']);
-    // what the recipe writes is unchanged: scoped imports
-    expect(readFileSync(join(root, 'vercube.config.ts'), 'utf8')).toContain("from '@vercube/queue'");
+  });
+
+  it('should leave nothing behind when a recipe fails halfway: no file, and no empty directory', async () => {
+    // a project made by hand, without the container setup of the templates
+    const root = project({ 'src/boot/Container.ts': null });
+    const before = snapshot(root);
+
+    await expect(addModules(['queue'], options(root, { flags: { queue: 'memory' } }))).rejects.toThrow(
+      'src/boot/Container.ts not found',
+    );
+
+    // the files were taken back before too; the directories made for them stayed
+    expect(snapshot(root)).toEqual(before);
   });
 
   it('should refuse an @/ alias that does not point at src/', async () => {

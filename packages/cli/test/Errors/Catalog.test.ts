@@ -79,6 +79,23 @@ describe('the errors of the CLI', () => {
     expect(getErrorGuidance(foreign)?.code).toBe('VERCUBE_CLI_NOT_A_VERCUBE_PROJECT');
   });
 
+  it('describes a project on vercube alone, which recipes do not support yet', () => {
+    const lone = thrown(
+      () => new Project(template({ 'package.json': '{ "dependencies": { "vercube": "^1.6.0" } }' }), { version: '1.0.0' }),
+    );
+    const guidance = getErrorGuidance(lone);
+
+    expect(lone).toBeInstanceOf(RecipeError);
+    expect(lone.message).toBe(
+      'package.json depends on vercube without @vercube/core, and recipes do not support that yet. The modules are already installed with vercube: import them as vercube/<module>.',
+    );
+    expect(guidance?.code).toBe('VERCUBE_CLI_RECIPES_UNSUPPORTED_ON_VERCUBE');
+    // what to do instead, and that it is not for ever
+    expect(guidance?.fix).toContain('`vercube/<module>`');
+    expect(guidance?.fix).toContain('come with a later release');
+    expect(guidance?.why).toContain('second copy of core');
+  });
+
   it('describes a default export a deploy recipe must not replace', () => {
     const project = new Project(template({ 'src/index.ts': 'export default class Mine {}\n' }), { version: '1.0.0' });
     const error = thrown(() => project.setDefaultExport('export default handler;'));
