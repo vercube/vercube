@@ -148,7 +148,7 @@ export const CliErrors = defineErrorCatalog(
       message: ({ file }: { file: string }) =>
         `${file} depends on vercube without @vercube/core, and recipes do not support that yet. The modules are already installed with vercube: import them as vercube/<module>.`,
       why: 'The application installs the framework as `vercube` and does not list `@vercube/core`. A recipe writes `@vercube/<module>` imports and would have to add those packages next to `vercube`. The next in-range update of `vercube` then leaves them at another version than the ones `vercube` brings: a second copy of core and of the container, where injection fails without an error. So `vercube add` changes nothing in such a project.',
-      fix: 'Nothing has to be installed: the modules come with `vercube`. Import the one you need as `vercube/<module>`, such as `vercube/queue`, and register its plugin in `vercube.config.ts` by hand, as the page of the module shows. The optional peers (`@vercube/schema`, `@vercube/testing`) are installed next to `vercube`, at the same version. Recipes for projects on `vercube` come with a later release.',
+      fix: 'Nothing has to be installed: the modules come with `vercube`. Import the one you need as `vercube/<module>`, such as `vercube/queue`, and register its plugin in `vercube.config.ts` by hand, as the page of the module shows. `@vercube/schema` is an optional peer: install it next to `vercube`, at the same version. Recipes for projects on `vercube` come with a later release.',
     },
     PATH_OUTSIDE_APP: {
       message: ({ file }: { file: string }) => `${file} is outside the application.`,
