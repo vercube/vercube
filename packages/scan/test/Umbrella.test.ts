@@ -119,6 +119,13 @@ describe('frameworkModuleNames', () => {
     expect(frameworkModuleNames(root)('@vercube/core')).toBe('@vercube/core');
   });
 
+  it('keeps every name for a root that does not exist yet', () => {
+    const missing = join(root, 'not/created/yet');
+
+    expect(frameworkModuleNames(missing)('@vercube/core')).toBe('@vercube/core');
+    expect(dependsOn(missing, 'vercube')).toBe(false);
+  });
+
   it('names a module by its subpath of vercube, with the tail kept', () => {
     manifest({ dependencies: { vercube: '1.6.0' } });
 
