@@ -506,6 +506,11 @@ export class App {
 
       received = true;
 
+      // the HTTP server says nothing on a signal once its own listeners are off
+      this.container.getOptional(Logger)?.info('Vercube/App::Closing on a signal, a second one exits at once', {
+        drainDelay: resolveShutdownDefaults(this.fConfig).drainDelay,
+      });
+
       this.close().then(
         () => exit(0),
         (error) => {
