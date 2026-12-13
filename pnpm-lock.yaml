@@ -186,8 +186,8 @@ catalogs:
       specifier: 2.7.0
       version: 2.7.0
     nitro:
-      specifier: 3.0.261211-rc
-      version: 3.0.261211-rc
+      specifier: 3.0.261103-rc
+      version: 3.0.261103-rc
     ocache:
       specifier: 0.3.2
       version: 0.3.2
@@ -446,8 +446,8 @@ importers:
         version: link:../../packages/serverless
     devDependencies:
       '@netlify/functions':
-        specifier: 7.0.0
-        version: 7.0.0
+        specifier: 6.2.0
+        version: 6.2.0
       netlify-cli:
         specifier: 27.29.0
         version: 27.29.0(@types/node@26.6.12)(bare-buffer@3.7.4)(picomatch@4.0.7)(supports-color@11.0.0)
@@ -471,7 +471,7 @@ importers:
         version: link:../../packages/storage
       nitro:
         specifier: 'catalog:'
-        version: 3.0.261211-rc
+        version: 3.0.261103-rc
     devDependencies:
       rolldown:
         specifier: 'catalog:'
@@ -815,7 +815,7 @@ importers:
         version: link:../di
       evlog:
         specifier: ^2.40.1
-        version: 2.40.1(express@5.3.0(supports-color@11.0.0))(fastify@5.12.9)(h3@2.1.1(crossws@0.4.17(srvx@1.0.10))(ocache@0.3.2))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.14)(yaml@2.9.1))
+        version: 2.40.1(express@5.3.0(supports-color@11.0.0))(fastify@5.12.9)(h3@2.1.1(crossws@0.4.17(srvx@1.0.10))(ocache@0.3.2))(nitro@3.0.261103-rc)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.14)(yaml@2.9.1))
 
   packages/nitro:
     dependencies:
@@ -839,7 +839,7 @@ importers:
         version: 6.1.7
       nitro:
         specifier: 'catalog:'
-        version: 3.0.261211-rc
+        version: 3.0.261103-rc
       oxc-parser:
         specifier: 0.162.0
         version: 0.162.0
@@ -2692,6 +2692,10 @@ packages:
     resolution: {integrity: sha512-BBeulx1S6LNAySXqbzKb6Q29QcSKibM+SWaLKuVgTJHf8OR2ZjTxa9HS0UI7Yut+/BMLZ+VeCN3n9LNXKBwrqw==}
     engines: {node: '>=22.12.0'}
 
+  '@netlify/cache@4.2.2':
+    resolution: {integrity: sha512-465pszTiI4m5b+K92Akg3F2Bh59FQWWV5jPEOwDdwcWdsCRwWkYlzhFD5kJc9mFGj8snaQ0SShFEK+BVJxM3bw==}
+    engines: {node: '>=22.12.0'}
+
   '@netlify/cache@4.2.3':
     resolution: {integrity: sha512-Eq7bvmzKSziajdxx5p33PgV/Kcj5ggSjagWthttjMBd/Uyn5exCuR6ZNhuRy9yG09rv3fo29K5O9DNQS9Vs/2A==}
     engines: {node: '>=22.12.0'}
@@ -2741,6 +2745,10 @@ packages:
 
   '@netlify/functions-utils@7.1.24':
     resolution: {integrity: sha512-C9JWVIxoATQQa88KaGjBYhe1xuD/runHbcSdEsJfb0zzXARsY54SeuMRaMYqnmjqPG1n/7zc4OBhXUIxFGi/sQ==}
+    engines: {node: '>=22.12.0'}
+
+  '@netlify/functions@6.2.0':
+    resolution: {integrity: sha512-aKbKyplGEHyXaemjXK/wFtomwduWfgXw5Ai4L0DL8muxMgFe0SP9McKO+cXSntoOosR6P7a7tnKG7piWYK9Cpg==}
     engines: {node: '>=22.12.0'}
 
   '@netlify/functions@7.0.0':
@@ -6498,8 +6506,8 @@ packages:
     engines: {node: '>=22.13.0'}
     hasBin: true
 
-  nitro@3.0.261211-rc:
-    resolution: {integrity: sha512-10t9Y/hRS+Cs6mb6fz8JSfF2K6fcRnQHec7vJFKv5wcVgpJghO/TA1gZkrSH4QjKsGr3ZNmuE9iUvaejPggdjg==}
+  nitro@3.0.261103-rc:
+    resolution: {integrity: sha512-tLD7r5fWCtwnQEE4ZkckLUnx1wkWDaLY48dD+BCJtcQ+srSWAUpxJEK3YfTsgN3v+e4UgBYRzuR7zV7Sqns/zA==}
     engines: {node: '>=22.22.0'}
     hasBin: true
 
@@ -9542,6 +9550,10 @@ snapshots:
     dependencies:
       junk: 4.0.1
 
+  '@netlify/cache@4.2.2':
+    dependencies:
+      '@netlify/runtime-utils': 3.1.0
+
   '@netlify/cache@4.2.3':
     dependencies:
       '@netlify/runtime-utils': 3.1.0
@@ -9689,6 +9701,11 @@ snapshots:
       - react-native-b4a
       - rollup
       - supports-color
+
+  '@netlify/functions@6.2.0':
+    dependencies:
+      '@netlify/cache': 4.2.2
+      '@netlify/types': 3.3.1
 
   '@netlify/functions@7.0.0':
     dependencies:
@@ -11898,11 +11915,12 @@ snapshots:
 
   events@3.3.0: {}
 
-  evlog@2.40.1(express@5.3.0(supports-color@11.0.0))(fastify@5.12.9)(h3@2.1.1(crossws@0.4.17(srvx@1.0.10))(ocache@0.3.2))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.14)(yaml@2.9.1)):
+  evlog@2.40.1(express@5.3.0(supports-color@11.0.0))(fastify@5.12.9)(h3@2.1.1(crossws@0.4.17(srvx@1.0.10))(ocache@0.3.2))(nitro@3.0.261103-rc)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.14)(yaml@2.9.1)):
     optionalDependencies:
       express: 5.3.0(supports-color@11.0.0)
       fastify: 5.12.9
       h3: 2.1.1(crossws@0.4.17(srvx@1.0.10))(ocache@0.3.2)
+      nitro: 3.0.261103-rc
       vite: 8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.14)(yaml@2.9.1)
 
   execa@5.1.1:
@@ -13136,7 +13154,7 @@ snapshots:
       - unstorage
       - utf-8-validate
 
-  nitro@3.0.261211-rc:
+  nitro@3.0.261103-rc:
     dependencies:
       crossws: 0.4.17(srvx@1.0.10)
       env-runner: 0.3.11

@@ -9,7 +9,9 @@ catalog:
   c12: 4.0.0-rc.4
   consola: 3.4.2
   jiti: 2.7.0
-  nitro: 3.0.261211-rc
+  # held: evlog 2.40.1 lists nitro as an optional peer and its range stops at this release candidate,
+  # so a newer one gives npm users two copies of nitro
+  nitro: 3.0.261103-rc
   ocache: 0.3.2
   ohash: 2.0.12
   ufo: 1.6.4
