@@ -142,6 +142,29 @@ export function resolveShutdownDefaults(
 }
 
 /**
+ * Whether the application alone answers the process signals, so the HTTP
+ * server must not: `shutdown.handleSignals` is on and names at least one
+ * signal.
+ *
+ * Not in the `vercube dev` worker. It is stopped with a signal on every
+ * change and killed a second later, and there the listeners of the HTTP
+ * server are what closes the port at once, so that a connection left open by
+ * a browser does not hold the reload for `shutdown.timeout`.
+ *
+ * @param {ConfigTypes.Config | undefined} config - The application configuration
+ * @param {Record<string, string | undefined>} [env] - Environment to read, `process.env` by default
+ * @returns {boolean} True when the signal listeners of the HTTP server have to be off
+ */
+export function ownsSignals(
+  config: ConfigTypes.Config | undefined,
+  env: Record<string, string | undefined> = globalThis.process?.env ?? {},
+): boolean {
+  const { handleSignals } = resolveShutdownDefaults(config, env);
+
+  return !env[DEV_SERVER_ENV] && (Array.isArray(handleSignals) ? handleSignals.length > 0 : handleSignals);
+}
+
+/**
  * Reads the `health` option of a module plugin.
  *
  * @param {HealthTypes.ModuleOption | undefined} option - The option, on by default

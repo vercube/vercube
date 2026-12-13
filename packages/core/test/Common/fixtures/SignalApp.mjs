@@ -8,15 +8,28 @@ class PingController {
   ping() {
     return { ok: true };
   }
+
+  async slow() {
+    await new Promise((done) => setTimeout(done, Number(process.env.SLOW)));
+
+    return { slow: 'done' };
+  }
 }
 
-Get('/ping')(PingController.prototype, 'ping', Object.getOwnPropertyDescriptor(PingController.prototype, 'ping'));
+for (const [name, path] of [
+  ['ping', '/ping'],
+  ['slow', '/slow'],
+]) {
+  Get(path)(PingController.prototype, name, Object.getOwnPropertyDescriptor(PingController.prototype, name));
+}
+
 Controller('/')(PingController);
 
 const app = await createApp({
   cfg: {
     production: true,
     dev: false,
+    logLevel: 'error',
     requestLogging: false,
     c12: { dotenv: false },
     health: true,
@@ -28,5 +41,13 @@ const app = await createApp({
   },
 });
 
+app.onClose(() => {
+  process.stdout.write('CLOSED\n');
+});
+
 await app.listen();
 process.stdout.write('READY\n');
+
+// a test run that was killed leaves nobody to stop this process
+// oxlint-disable-next-line unicorn/no-process-exit
+setTimeout(() => process.exit(2), 60_000).unref();

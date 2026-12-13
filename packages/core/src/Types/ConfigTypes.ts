@@ -204,7 +204,8 @@ export namespace ConfigTypes {
     /**
      * Close the application on these process signals and exit once it is
      * closed, `true` meaning `SIGTERM` and `SIGINT`. A second signal exits
-     * right away.
+     * right away. With a list, a signal left out of it ends the process at
+     * once, as it does for any Node process that does not listen for it.
      * @default true when `health` is on, false otherwise
      */
     handleSignals?: boolean | string[];
