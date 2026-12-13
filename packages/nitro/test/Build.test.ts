@@ -3,7 +3,8 @@ import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { ChildProcess } from 'node:child_process';
 
 /**
  * The other tests of this package mock Nitro. This one runs it: `nitro build`
@@ -38,7 +39,7 @@ function freePort(): Promise<number> {
 async function answer(url: string): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await fetch(url);
+      return await fetch(url, { signal: AbortSignal.timeout(5000) });
     } catch (error) {
       if (attempt === 100) {
         throw error;
@@ -50,27 +51,38 @@ async function answer(url: string): Promise<Response> {
 }
 
 describe('nitro build of examples/nitro', () => {
+  let server: ChildProcess | undefined;
+
+  // also after a timeout, which skips the rest of the test: the server must not outlive the run
+  afterEach(() => {
+    server?.kill();
+    server = undefined;
+  });
+
   it(
     'builds controllers with method and parameter decorators, and the built server answers',
     async () => {
-      execFileSync(process.execPath, [nitroBin(), 'build'], { cwd: EXAMPLE, stdio: 'pipe' });
+      // a build that hangs fails here, not at the limit of the CI job
+      execFileSync(process.execPath, [nitroBin(), 'build'], { cwd: EXAMPLE, stdio: 'pipe', timeout: 90_000 });
 
       const port = await freePort();
-      const server = spawn(process.execPath, [resolve(EXAMPLE, '.output/server/index.mjs')], {
+      let log = '';
+
+      server = spawn(process.execPath, [resolve(EXAMPLE, '.output/server/index.mjs')], {
         cwd: EXAMPLE,
         env: { ...process.env, PORT: String(port), HOST: '127.0.0.1' },
-        stdio: 'ignore',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      server.stdout?.on('data', (chunk) => (log += chunk));
+      server.stderr?.on('data', (chunk) => (log += chunk));
+
+      // `@Param()` read the path, and `@Inject()` gave the controller its service
+      const response = await answer(`http://127.0.0.1:${port}/api/foo/7`).catch((error) => {
+        throw new Error(`The built server did not answer. Its output:\n${log}`, { cause: error });
       });
 
-      try {
-        // `@Param()` read the path, and `@Inject()` gave the controller its service
-        const response = await answer(`http://127.0.0.1:${port}/api/foo/7`);
-
-        expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({ message: 'Hello, world! The id is 7 and the test service is test' });
-      } finally {
-        server.kill();
-      }
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ message: 'Hello, world! The id is 7 and the test service is test' });
     },
     TIMEOUT,
   );
