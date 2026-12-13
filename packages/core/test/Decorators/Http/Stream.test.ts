@@ -126,9 +126,9 @@ class StreamController {
   @Stream()
   public async *empty(): AsyncGenerator<string> {}
 
+  // oxlint-disable-next-line require-yield
   @Get('/fails-first')
   @Stream()
-  // oxlint-disable-next-line require-yield
   public async *failsFirst(): AsyncGenerator<string> {
     throw new NotFoundError('no such export');
   }
