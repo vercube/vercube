@@ -21,6 +21,6 @@
     "@vercube/serverless": "workspace:*"
   },
   "devDependencies": {
-    "wrangler": "4.166.0"
+    "wrangler": "4.173.1"
   }
 }

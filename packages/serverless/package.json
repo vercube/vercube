@@ -49,13 +49,13 @@
   },
   "devDependencies": {
     "@azure/functions": "4.17.1",
-    "@types/aws-lambda": "8.10.164"
+    "@types/aws-lambda": "8.10.165"
   },
   "publishConfig": {
     "access": "public"
   },
   "inlinedDependencies": {
     "@azure/functions": "4.17.1",
-    "@types/aws-lambda": "8.10.164"
+    "@types/aws-lambda": "8.10.165"
   }
 }
