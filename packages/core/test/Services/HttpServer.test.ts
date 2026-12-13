@@ -103,6 +103,29 @@ describe('HttpServer', () => {
       expect((httpServer as any).fServer).toBeDefined();
     });
 
+    it('should leave the signals to srvx while the application does not handle them', async () => {
+      await httpServer.initialize(config);
+
+      expect(vi.mocked(srvx.serve).mock.calls[0]![0]).not.toHaveProperty('gracefulShutdown');
+    });
+
+    it.each([
+      ['health is on', { health: true }],
+      ['shutdown.handleSignals is true', { shutdown: { handleSignals: true } }],
+      ['shutdown.handleSignals names the signals', { shutdown: { handleSignals: ['SIGTERM'] } }],
+    ] as [string, ConfigTypes.Config][])('should turn off the signal listeners of srvx when %s', async (_name, extra) => {
+      await httpServer.initialize({ ...config, ...extra });
+
+      // srvx would close the port on the first signal, before the drain delay
+      expect(vi.mocked(srvx.serve).mock.calls[0]![0]).toHaveProperty('gracefulShutdown', false);
+    });
+
+    it('should keep the signal listeners of srvx when health is on and the application opted out of handling signals', async () => {
+      await httpServer.initialize({ ...config, health: true, shutdown: { handleSignals: false } });
+
+      expect(vi.mocked(srvx.serve).mock.calls[0]![0]).not.toHaveProperty('gracefulShutdown');
+    });
+
     it('should initialize the server with default config when server config is missing', async () => {
       const configWithoutServer = {} as ConfigTypes.Config;
 

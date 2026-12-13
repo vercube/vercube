@@ -3,6 +3,7 @@ import { Logger } from '@vercube/logger';
 import { serve } from 'srvx';
 import { tryServeSpaIndex } from '../../Common/ServeStatic';
 import { CoreErrors } from '../../Errors/Catalog';
+import { resolveShutdownDefaults } from '../../Utils/Health';
 import { getRequestPathname } from '../../Utils/Url';
 import { ResponseCompressor } from '../Compression/ResponseCompressor';
 import { ErrorHandlerProvider } from '../ErrorHandler/ErrorHandlerProvider';
@@ -189,6 +190,12 @@ export class HttpServer {
       fetch: this.handleRequest.bind(this),
       plugins: this.fPlugins,
       manual: true,
+      // srvx listens for SIGINT and SIGTERM itself and closes the port on the
+      // first one. When the application handles the signals, that would end
+      // the drain delay before it began: the port has to stay open while the
+      // load balancer still sends requests. srvx skips its listeners when CI
+      // or TEST is set, so only a deployed process ever saw this.
+      ...(resolveShutdownDefaults(config).handleSignals ? { gracefulShutdown: false } : {}),
     });
   }
 
