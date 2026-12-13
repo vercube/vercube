@@ -41,6 +41,22 @@ describe('vercubeNitro', () => {
     expect(setupHooks).toHaveBeenCalledWith(nitro, expect.any(Object));
   });
 
+  it('should tell Rolldown to transform legacy decorators', async () => {
+    const nitro = makeMockNitro();
+    await vercubeNitro().setup!(nitro);
+    expect(nitro.options.rolldownConfig).toEqual({ transform: { decorator: { legacy: true } } });
+  });
+
+  it('should keep the Rolldown options of the application', async () => {
+    const nitro = makeMockNitro();
+    nitro.options.rolldownConfig = { treeshake: false, transform: { decorator: { legacy: false }, target: 'es2022' } };
+    await vercubeNitro().setup!(nitro);
+    expect(nitro.options.rolldownConfig).toEqual({
+      treeshake: false,
+      transform: { decorator: { legacy: false }, target: 'es2022' },
+    });
+  });
+
   it('should register the vercube virtual plugin', async () => {
     const nitro = makeMockNitro();
     await vercubeNitro().setup!(nitro);
