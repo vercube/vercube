@@ -9,7 +9,7 @@ export const VERSIONS = {
   azureFunctions: '^4.17.0',
   bullmq: '^6.7.1',
   ioredis: '^6.0.0',
-  otlpTraceExporter: '^0.301.0',
+  otlpTraceExporter: '^0.302.0',
   kafkajs: '^2.2.4',
   netlifyCli: '^27.20.1',
   netlifyFunctions: '^6.1.1',

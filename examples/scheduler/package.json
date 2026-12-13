@@ -17,7 +17,7 @@
     "@vercube/di": "workspace:*",
     "@vercube/logger": "workspace:*",
     "@vercube/scheduler": "workspace:*",
-    "ioredis": "6.0.0"
+    "ioredis": "6.1.1"
   },
   "devDependencies": {
     "@vercube/cli": "workspace:*"
