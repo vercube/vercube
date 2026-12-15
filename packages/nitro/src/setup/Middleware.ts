@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { getClassNode, resolveImportSource } from '@vercube/scan';
+import { resolveImportSource } from '@vercube/scan';
 import { parseSync } from 'oxc-parser';
 import { ignorePatterns, scanFiles, type FileInfo } from '../_internal/scan';
 import { MIDDLEWARE_IMPORT_SOURCE, transformMiddleware, type MiddlewareInfo } from '../build/Middleware';
@@ -35,7 +35,7 @@ export async function scanMiddlewares(nitro: Nitro): Promise<FileInfo[]> {
 
 /**
  * Tells whether a file of the middleware directory is a middleware of Nitro:
- * it has a default export, and that export is not a class.
+ * it has a default export, and that export is a value other than a class.
  *
  * @param code - The source of the file
  * @param fileName - The name of the file, its extension picks the syntax
@@ -43,24 +43,54 @@ export async function scanMiddlewares(nitro: Nitro): Promise<FileInfo[]> {
  */
 export function isNitroMiddleware(code: string, fileName: string = 'file.ts'): boolean {
   const { body } = parseSync(fileName, code).program;
-  const classes = new Set(body.map((node) => getClassNode(node)?.classNode.id?.name).filter(Boolean));
+  // the names of this file that are a class or a type, and so no handler
+  const others = new Set<string>();
+
+  for (const node of body as any[]) {
+    const declaration = node.type === 'ExportNamedDeclaration' ? node.declaration : node;
+
+    if (/^(Class|TSInterface|TSTypeAlias)/.test(declaration?.type ?? '') && declaration.id) {
+      others.add(declaration.id.name);
+    }
+
+    for (const { id, init } of declaration?.type === 'VariableDeclaration' ? declaration.declarations : []) {
+      if (isClass(init) && id.type === 'Identifier') {
+        others.add(id.name);
+      }
+    }
+  }
 
   return body.some((node: any) => {
     if (node.type === 'ExportDefaultDeclaration') {
       const { declaration } = node;
 
-      // `export default class {}`, or `export default Name` of a class of this file
-      return !(declaration.type.startsWith('Class') || (declaration.type === 'Identifier' && classes.has(declaration.name)));
+      // `export default class {}`, `export default interface X {}`, or `export default Name` of one of them
+      return !(
+        isClass(declaration) ||
+        declaration.type === 'TSInterfaceDeclaration' ||
+        (declaration.type === 'Identifier' && others.has(declaration.name))
+      );
     }
 
     // `export { handler as default }`
     return (
       node.type === 'ExportNamedDeclaration' &&
+      node.exportKind !== 'type' &&
       node.specifiers.some(
         (specifier: any) =>
           (specifier.exported.name ?? specifier.exported.value) === 'default' &&
-          (node.source || !classes.has(specifier.local.name ?? specifier.local.value)),
+          specifier.exportKind !== 'type' &&
+          (node.source || !others.has(specifier.local.name ?? specifier.local.value)),
       )
     );
   });
+}
+
+/**
+ * Tells whether an expression or a declaration is a class, in parentheses or not.
+ * @param node - The AST node
+ * @returns true for a class
+ */
+function isClass(node: any): boolean {
+  return node?.type === 'ParenthesizedExpression' ? isClass(node.expression) : Boolean(node?.type?.startsWith('Class'));
 }

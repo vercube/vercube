@@ -154,6 +154,8 @@ describe('isNitroMiddleware', () => {
     ['a handler exported as default', 'const handler = defineHandler(() => {});\nexport { handler as default };'],
     ['a default export from another file', "export { default } from './cors';"],
     ['a handler next to a class', 'export class Auth extends BaseMiddleware {}\nexport default defineHandler(() => {});'],
+    ['a handler with a type', 'export default handler as EventHandler;'],
+    ['a handler that satisfies a type', 'export default ((event) => {}) satisfies EventHandler;'],
   ])('is true for %s', (_name, code) => {
     expect(isNitroMiddleware(code)).toBe(true);
   });
@@ -165,6 +167,13 @@ describe('isNitroMiddleware', () => {
     ['an anonymous default class', 'export default class extends Auth {}'],
     ['a class exported by name as default', 'class Admin extends Auth {}\nexport default Admin;'],
     ['a class exported as default', 'class Admin extends Auth {}\nexport { Admin as default };'],
+    ['a class expression', 'export default (class extends Auth {});'],
+    ['a class expression exported by name', 'const Admin = class extends Auth {};\nexport default Admin;'],
+    ['a default interface', 'export default interface Session { id: string }'],
+    ['an interface exported by name as default', 'interface Session { id: string }\nexport default Session;'],
+    ['a type alias exported by name as default', 'type Session = { id: string };\nexport default Session;'],
+    ['a type exported as default', 'interface Session {}\nexport type { Session as default };'],
+    ['an inline type exported as default', 'interface Session {}\nexport { type Session as default };'],
     ['a helper', 'export const HEADER = "x-admin";'],
     ['types', 'export interface Session { id: string }'],
     ['an empty file', ''],
