@@ -105,7 +105,7 @@ describe('nitro build', () => {
   it(
     'keeps the class files away from Nitro when the server directory is not src',
     async () => {
-      // Nitro imports a middleware file it scans as a default export, so a class file left to it fails the build
+      // Nitro imports a middleware file it scans by its default export, so a class or a helper left to it fails the build
       const request = await buildAndServe(SERVER_DIR);
 
       const response = await request('/api/bar/7');
