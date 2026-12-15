@@ -1,5 +1,5 @@
 import { resolveImportSource } from '@vercube/scan';
-import { ignorePatterns, scanFiles, type FileInfo } from '../_internal/scan';
+import { ignorePatterns, scanFiles } from '../_internal/scan';
 import { MIDDLEWARE_IMPORT_SOURCE, transformMiddleware, type MiddlewareInfo } from '../build/Middleware';
 import type { Nitro } from 'nitro/types';
 
@@ -7,8 +7,7 @@ import type { Nitro } from 'nitro/types';
  * Gets the transformed middleware from the middleware directory.
  */
 export async function getTransformedMiddlewares(nitro: Nitro): Promise<MiddlewareInfo[]> {
-  const files = await scanMiddlewares(nitro);
-  return (await Promise.all(files.map((file) => transformMiddleware(file))).then((r) => r.flat())).map((middleware) => ({
+  return (await scanMiddlewares(nitro)).map((middleware) => ({
     ...middleware,
     import: resolveImportSource(middleware.import, MIDDLEWARE_IMPORT_SOURCE, middleware.fullPath),
   }));
@@ -16,14 +15,15 @@ export async function getTransformedMiddlewares(nitro: Nitro): Promise<Middlewar
 
 /**
  * Scans the middleware directory for classes extending `BaseMiddleware` and
- * excludes those files from Nitro's native middleware handling.
+ * excludes their files from Nitro's native middleware handling.
  */
-export async function scanMiddlewares(nitro: Nitro): Promise<FileInfo[]> {
+export async function scanMiddlewares(nitro: Nitro): Promise<MiddlewareInfo[]> {
   const files = await scanFiles(nitro, 'middleware');
+  const middlewares = await Promise.all(files.map((file) => transformMiddleware(file))).then((r) => r.flat());
 
-  // Exclude middleware class files from Nitro's native handling so Nitro
-  // does not try to auto-register them as H3 middleware.
-  nitro.options.ignore = [...new Set([...(nitro.options.ignore ?? []), ...ignorePatterns(nitro, files)])];
+  // Only the files of middleware classes, so Nitro does not register them as
+  // H3 middleware. A plain Nitro middleware in the same directory stays with Nitro.
+  nitro.options.ignore = [...new Set([...(nitro.options.ignore ?? []), ...ignorePatterns(nitro, middlewares)])];
 
-  return files;
+  return middlewares;
 }

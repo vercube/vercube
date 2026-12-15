@@ -52,6 +52,34 @@ describe('scanMiddlewares', () => {
     expect(nitro.options.ignore).toEqual(['middleware/AuthMiddleware.ts']);
   });
 
+  it('should ignore by the path inside the server directory, whatever its name', async () => {
+    const middlewareDir = join(tmpDir, 'server', 'middleware');
+    mkdirSync(middlewareDir, { recursive: true });
+    writeFileSync(join(middlewareDir, 'AuthMiddleware.ts'), middlewareCode);
+
+    // the directories as Nitro resolves them: absolute, with a trailing slash
+    const nitro = makeMockNitro(tmpDir);
+    nitro.options.rootDir = `${tmpDir}/`;
+    nitro.options.serverDir = `${tmpDir}/server/`;
+    nitro.options.scanDirs = [`${tmpDir}/server/`];
+
+    await scanMiddlewares(nitro);
+    expect(nitro.options.ignore).toEqual(['middleware/AuthMiddleware.ts']);
+  });
+
+  it('should leave a plain Nitro middleware to Nitro', async () => {
+    const middlewareDir = join(tmpDir, 'middleware');
+    mkdirSync(middlewareDir);
+    writeFileSync(join(middlewareDir, 'AuthMiddleware.ts'), middlewareCode);
+    writeFileSync(join(middlewareDir, 'cors.ts'), 'export default defineHandler(() => {});');
+
+    const nitro = makeMockNitro(tmpDir);
+    const result = await scanMiddlewares(nitro);
+
+    expect(result.map((middleware) => middleware.importClassName)).toEqual(['AuthMiddleware']);
+    expect(nitro.options.ignore).toEqual(['middleware/AuthMiddleware.ts']);
+  });
+
   it('should work when ignore is undefined initially', async () => {
     const middlewareDir = join(tmpDir, 'middleware');
     mkdirSync(middlewareDir);

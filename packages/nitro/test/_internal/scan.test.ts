@@ -161,8 +161,26 @@ describe('ignorePatterns', () => {
   });
 
   it('gives nothing for a file outside every scan directory', () => {
-    const nitro = makeMockNitro(['/project/server/']);
+    const nitro = makeMockNitro(['/project/server/', '/project/server2/sub/']);
 
     expect(ignorePatterns(nitro, [{ fullPath: '/project/shared/Auth.ts' }])).toEqual([]);
+    expect(ignorePatterns(nitro, [{ fullPath: '/project/server2/Auth.ts' }])).toEqual([]);
+  });
+
+  it('keeps a directory whose name only starts with two dots', () => {
+    const nitro = makeMockNitro(['/project/server/']);
+
+    expect(ignorePatterns(nitro, [{ fullPath: '/project/server/..routes/FooController.ts' }])).toEqual([
+      '..routes/FooController.ts',
+    ]);
+  });
+
+  // Nitro reads the list as globs: unescaped, `(admin)` matches nothing and `[id]` matches `i.ts` and `d.ts`
+  it.skipIf(process.platform === 'win32')('escapes the glob characters of a path', () => {
+    const nitro = makeMockNitro(['/project/server/']);
+
+    expect(ignorePatterns(nitro, [{ fullPath: '/project/server/routes/(admin)/[id].ts' }])).toEqual([
+      String.raw`routes/\(admin\)/\[id\].ts`,
+    ]);
   });
 });

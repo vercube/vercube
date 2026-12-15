@@ -113,8 +113,13 @@ describe('nitro build', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ id: '7', name: 'bar' });
 
-      // and a controller file left to Nitro would be a file route of its own
+      // a plain Nitro middleware in the same directory is still Nitro's
+      expect(response.headers.get('x-nitro-middleware')).toBe('on');
+
+      // and a controller file left to Nitro would be a file route of its own, also inside a route group
       expect((await request('/BarController')).status).toBe(404);
+      expect((await request('/api/baz')).status).toBe(200);
+      expect((await request('/BazController')).status).toBe(404);
     },
     TIMEOUT,
   );
