@@ -1,6 +1,6 @@
 import { resolveImportSource } from '@vercube/scan';
 import { nitroHealthPaths } from '../_internal/health';
-import { scanFiles, type FileInfo } from '../_internal/scan';
+import { ignorePatterns, scanFiles, type FileInfo } from '../_internal/scan';
 import { IMPORT_SOURCE, transformRoute, type RouteInfo } from '../build/Routes';
 import type { PluginOptions } from '../plugin/VercubePlugin';
 import type { HTTPMethod } from 'nitro/h3';
@@ -39,14 +39,7 @@ export async function setupRoutes(nitro: Nitro, options?: PluginOptions): Promis
   );
 
   // ignore class files
-  nitro.options.ignore = [
-    ...new Set([
-      ...(nitro.options.ignore ?? []),
-      ...routes.map((route) =>
-        route.fullPath.replace(nitro.options.rootDir, '').replace(String(nitro.options?.serverDir), '').replace('src/', ''),
-      ),
-    ]),
-  ];
+  nitro.options.ignore = [...new Set([...(nitro.options.ignore ?? []), ...ignorePatterns(nitro, routes)])];
 
   // sync nitro routes
   nitro.routing.sync();
