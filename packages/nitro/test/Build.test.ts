@@ -8,17 +8,20 @@ import type { ChildProcess } from 'node:child_process';
 
 /**
  * The other tests of this package mock Nitro. This one runs it: `nitro build`
- * of examples/nitro in a child process, then the server it wrote. A build
- * that leaves decorators in the output, or a server that cannot inject a
- * service, passes every mocked test and fails here.
+ * of a project in a child process, then the server it wrote. A build that
+ * leaves decorators in the output, or a server that cannot inject a service,
+ * passes every mocked test and fails here.
  *
- * Needs built packages (`pnpm build`), as the example imports them.
+ * Needs built packages (`pnpm build`), as the projects import them.
  */
-const EXAMPLE = resolve(dirname(fileURLToPath(import.meta.url)), '../../../examples/nitro');
+const HERE = dirname(fileURLToPath(import.meta.url));
+const EXAMPLE = resolve(HERE, '../../../examples/nitro');
+// the same kind of project with `serverDir: './server'`
+const SERVER_DIR = resolve(HERE, 'fixtures/server-dir');
 const TIMEOUT = 120_000;
 
-function nitroBin(): string {
-  const manifest = createRequire(resolve(EXAMPLE, 'package.json')).resolve('nitro/package.json');
+function nitroBin(project: string): string {
+  const manifest = createRequire(resolve(project, 'nitro.config.ts')).resolve('nitro/package.json');
 
   return resolve(dirname(manifest), 'dist/cli/index.mjs');
 }
@@ -50,7 +53,7 @@ async function answer(url: string): Promise<Response> {
   }
 }
 
-describe('nitro build of examples/nitro', () => {
+describe('nitro build', () => {
   let server: ChildProcess | undefined;
 
   // also after a timeout, which skips the rest of the test: the server must not outlive the run
@@ -59,30 +62,59 @@ describe('nitro build of examples/nitro', () => {
     server = undefined;
   });
 
+  /**
+   * Builds the project and starts the server of the build.
+   * @param project - The root directory of the Nitro project
+   * @returns a function that requests a path of the server
+   */
+  async function buildAndServe(project: string): Promise<(path: string) => Promise<Response>> {
+    // a build that hangs fails here, not at the limit of the CI job
+    execFileSync(process.execPath, [nitroBin(project), 'build'], { cwd: project, stdio: 'pipe', timeout: 90_000 });
+
+    const port = await freePort();
+    let log = '';
+
+    server = spawn(process.execPath, [resolve(project, '.output/server/index.mjs')], {
+      cwd: project,
+      env: { ...process.env, PORT: String(port), HOST: '127.0.0.1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server.stdout?.on('data', (chunk) => (log += chunk));
+    server.stderr?.on('data', (chunk) => (log += chunk));
+
+    return (path) =>
+      answer(`http://127.0.0.1:${port}${path}`).catch((error) => {
+        throw new Error(`The built server did not answer. Its output:\n${log}`, { cause: error });
+      });
+  }
+
   it(
     'builds controllers with method and parameter decorators, and the built server answers',
     async () => {
-      // a build that hangs fails here, not at the limit of the CI job
-      execFileSync(process.execPath, [nitroBin(), 'build'], { cwd: EXAMPLE, stdio: 'pipe', timeout: 90_000 });
-
-      const port = await freePort();
-      let log = '';
-
-      server = spawn(process.execPath, [resolve(EXAMPLE, '.output/server/index.mjs')], {
-        cwd: EXAMPLE,
-        env: { ...process.env, PORT: String(port), HOST: '127.0.0.1' },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      server.stdout?.on('data', (chunk) => (log += chunk));
-      server.stderr?.on('data', (chunk) => (log += chunk));
+      const request = await buildAndServe(EXAMPLE);
 
       // `@Param()` read the path, and `@Inject()` gave the controller its service
-      const response = await answer(`http://127.0.0.1:${port}/api/foo/7`).catch((error) => {
-        throw new Error(`The built server did not answer. Its output:\n${log}`, { cause: error });
-      });
+      const response = await request('/api/foo/7');
 
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ message: 'Hello, world! The id is 7 and the test service is test' });
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'keeps the class files away from Nitro when the server directory is not src',
+    async () => {
+      // Nitro imports a middleware file it scans as a default export, so a class file left to it fails the build
+      const request = await buildAndServe(SERVER_DIR);
+
+      const response = await request('/api/bar/7');
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ id: '7', name: 'bar' });
+
+      // and a controller file left to Nitro would be a file route of its own
+      expect((await request('/BarController')).status).toBe(404);
     },
     TIMEOUT,
   );

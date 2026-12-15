@@ -1,5 +1,5 @@
 import { resolveImportSource } from '@vercube/scan';
-import { scanFiles, type FileInfo } from '../_internal/scan';
+import { ignorePatterns, scanFiles, type FileInfo } from '../_internal/scan';
 import { MIDDLEWARE_IMPORT_SOURCE, transformMiddleware, type MiddlewareInfo } from '../build/Middleware';
 import type { Nitro } from 'nitro/types';
 
@@ -23,14 +23,7 @@ export async function scanMiddlewares(nitro: Nitro): Promise<FileInfo[]> {
 
   // Exclude middleware class files from Nitro's native handling so Nitro
   // does not try to auto-register them as H3 middleware.
-  nitro.options.ignore = [
-    ...new Set([
-      ...(nitro.options.ignore ?? []),
-      ...files.map((file) =>
-        file.fullPath.replace(nitro.options.rootDir, '').replace(String(nitro.options?.serverDir), '').replace('src/', ''),
-      ),
-    ]),
-  ];
+  nitro.options.ignore = [...new Set([...(nitro.options.ignore ?? []), ...ignorePatterns(nitro, files)])];
 
   return files;
 }

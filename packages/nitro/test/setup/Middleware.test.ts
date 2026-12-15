@@ -48,7 +48,8 @@ describe('scanMiddlewares', () => {
     const nitro = makeMockNitro(tmpDir);
     const result = await scanMiddlewares(nitro);
     expect(result).toHaveLength(1);
-    expect(nitro.options.ignore.length).toBeGreaterThan(0);
+    // relative to the scan directory, as Nitro globs with it as the cwd
+    expect(nitro.options.ignore).toEqual(['middleware/AuthMiddleware.ts']);
   });
 
   it('should work when ignore is undefined initially', async () => {

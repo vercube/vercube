@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { scanDir as scanDirCore } from '@vercube/scan';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { scanDir, scanFiles } from '../../src/_internal/scan';
+import { ignorePatterns, scanDir, scanFiles } from '../../src/_internal/scan';
 
 vi.mock('@vercube/scan', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@vercube/scan')>();
@@ -128,5 +128,41 @@ describe('scanFiles', () => {
     const nitro = makeMockNitro([tmpDir]);
     const result = await scanFiles(nitro, 'routes');
     expect(result).toEqual([]);
+  });
+});
+
+describe('ignorePatterns', () => {
+  // Nitro hands out its directories resolved, with a trailing slash
+  it('is relative to the scan directory, whatever the server directory is called', () => {
+    for (const name of ['src', 'server', 'app/backend']) {
+      const nitro = makeMockNitro([`/project/${name}/`]);
+
+      expect(ignorePatterns(nitro, [{ fullPath: `/project/${name}/routes/FooController.ts` }])).toEqual([
+        'routes/FooController.ts',
+      ]);
+    }
+  });
+
+  it('keeps a src segment that is below the scan directory', () => {
+    const nitro = makeMockNitro(['/project/src/']);
+
+    expect(ignorePatterns(nitro, [{ fullPath: '/project/src/routes/src/FooController.ts' }])).toEqual([
+      'routes/src/FooController.ts',
+    ]);
+  });
+
+  it('gives one pattern for each scan directory that holds the file', () => {
+    const nitro = makeMockNitro(['/project/server/', '/project/', '/elsewhere/']);
+
+    expect(ignorePatterns(nitro, [{ fullPath: '/project/server/middleware/Auth.ts' }])).toEqual([
+      'middleware/Auth.ts',
+      'server/middleware/Auth.ts',
+    ]);
+  });
+
+  it('gives nothing for a file outside every scan directory', () => {
+    const nitro = makeMockNitro(['/project/server/']);
+
+    expect(ignorePatterns(nitro, [{ fullPath: '/project/shared/Auth.ts' }])).toEqual([]);
   });
 });

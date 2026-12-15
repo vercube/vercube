@@ -198,6 +198,7 @@ describe('setupRoutes', () => {
     const nitro = makeMockNitro(tmpDir);
     await setupRoutes(nitro);
 
-    expect(nitro.options.ignore.length).toBeGreaterThan(0);
+    // relative to the scan directory, as Nitro globs with it as the cwd
+    expect(nitro.options.ignore).toEqual(['api/FooController.ts']);
   });
 });
