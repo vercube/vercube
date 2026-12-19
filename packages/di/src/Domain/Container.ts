@@ -553,6 +553,10 @@ export class Container {
     // array of elements that should be processed in 2nd , "filling" phase
     const toProcessElements: IOC.Instance[] = [];
 
+    // what the "planning" phase resolved for each element, by property name. the "filling" phase injects these
+    // very instances: asking the container again would create a transient service twice and drop the first one
+    const resolved: Map<IOC.Instance, Map<string, IOC.Instance>> = new Map();
+
     // at the start, our queue & fill should start with instance we want to create...
     processQueue.push(instance);
     toProcessElements.push(instance);
@@ -567,10 +571,24 @@ export class Container {
 
       // process them...
       for (const inj of deps) {
+        // an element that came out of the container fully injected (its own construction went through this
+        // method) needs nothing: resolving its deps again would only create transient services nobody gets
+        // (a class field that is only declared is an own property too, with no value yet)
+        const injected = Object.getOwnPropertyDescriptor(element, inj.propertyName);
+        if (injected && (injected.get || injected.value !== undefined)) {
+          continue;
+        }
+
         // if we did not processed this service yet, process it...
         if (!elementSet.has(inj.dependency)) {
           // should dep be optional?
           const isOptional = inj.type === IOC.DependencyType.OPTIONAL;
+
+          // an optional dep is injected as a getter that asks the container on access, so nothing resolved
+          // here is kept: a transient one would be created only to be dropped
+          if (isOptional && this.fServices.get(inj.dependency)?.type === IOC.ServiceFactoryType.CLASS) {
+            continue;
+          }
 
           // create empty instance & save it
           const childInstance = isOptional ? this.internalGetOptional(inj.dependency) : this.internalGet(inj.dependency, element);
@@ -581,6 +599,13 @@ export class Container {
           if (!isOptional) {
             processQueue.push(childInstance);
             toProcessElements.push(childInstance);
+
+            let known = resolved.get(element);
+            if (!known) {
+              known = new Map();
+              resolved.set(element, known);
+            }
+            known.set(inj.propertyName, childInstance);
           }
         }
       }
@@ -588,7 +613,7 @@ export class Container {
 
     // this is "filling" phase, basically now @Inject everyting we have collected within "planning" phase
     for (const el of toProcessElements) {
-      IOCEngine.injectDeps(this, el, IOC.InjectMethod.STATIC);
+      IOCEngine.injectDeps(this, el, IOC.InjectMethod.STATIC, resolved.get(el));
     }
   }
 
