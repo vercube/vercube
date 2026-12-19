@@ -115,8 +115,15 @@ function getDeps(instance: IOC.Instance): IClassDep[] {
  * @param container container instance that is providing dependencies
  * @param instance class instance to inject
  * @param method inject method, "lazy" queries dep during property access while "static" injects during class creation
+ * @param resolved instances the container already resolved for this instance, by property name; a static inject
+ * uses them instead of asking the container again, which would create a transient service a second time
  */
-function injectDeps(container: Container, instance: IOC.Instance, method: IOC.InjectMethod): void {
+function injectDeps(
+  container: Container,
+  instance: IOC.Instance,
+  method: IOC.InjectMethod,
+  resolved?: Map<string, IOC.Instance>,
+): void {
   // get class metadata, if there are no @Injects for this class, just skip
   let prototype: IOC.Prototype | null = Object.getPrototypeOf(instance);
   if (!prototype) {
@@ -167,7 +174,7 @@ function injectDeps(container: Container, instance: IOC.Instance, method: IOC.In
           }
 
           case IOC.InjectMethod.STATIC: {
-            instance[propertyName] = container.get(dependency);
+            instance[propertyName] = resolved?.has(propertyName) ? resolved.get(propertyName) : container.get(dependency);
             break;
           }
 
