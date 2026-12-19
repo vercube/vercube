@@ -45,7 +45,7 @@
     "simple-git-hooks": "2.14.0",
     "tsdown": "0.23.10",
     "tslib": "2.9.1",
-    "tsrs": "7.1.0-rc.4",
+    "tsrs": "7.1.0",
     "turbo": "2.11.14",
     "typescript": "7.0.2",
     "unrun": "0.3.1",
