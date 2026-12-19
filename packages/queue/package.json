@@ -68,7 +68,7 @@
   "devDependencies": {
     "@vercube/testing": "workspace:*",
     "amqplib": "2.4.4",
-    "bullmq": "6.7.14",
+    "bullmq": "6.9.0",
     "kafkajs": "2.2.4"
   },
   "publishConfig": {

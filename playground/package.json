@@ -29,7 +29,7 @@
     "@vercube/storage": "workspace:*",
     "@vercube/telemetry": "workspace:*",
     "@vercube/ws": "workspace:*",
-    "serverless": "4.49.0",
+    "serverless": "4.50.0",
     "serverless-offline": "14.8.5",
     "tslib": "2.9.1",
     "zod": "catalog:"
