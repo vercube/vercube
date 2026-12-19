@@ -1,16 +1,27 @@
 import { Container, Inject } from '@vercube/di';
-import { ValidationMiddleware } from '../../Middleware/ValidationMiddleware';
+import { Logger } from '@vercube/logger';
+import { CoreErrors } from '../../Errors/Catalog';
 import { FastResponse } from '../../Types/CommonTypes';
-import { isSameMiddleware } from '../../Utils/MiddlewareUtils';
+import { getSetCookieName } from '../../Utils/Cookies';
+import { shareError } from '../../Utils/Errors';
+import { mergeVary } from '../../Utils/Headers';
+import { rememberBody } from '../../Utils/KnownBody';
+import { isSameMiddleware, resolveSlots } from '../../Utils/MiddlewareUtils';
+import { getStreamGuessedType, getStreamType, markLiveStream } from '../../Utils/Stream';
 import { skipsGlobalMiddlewares } from '../../Utils/Utils';
+import { DefaultErrorHandlerProvider } from '../ErrorHandler/DefaultErrorHandlerProvider';
 import { ErrorHandlerProvider } from '../ErrorHandler/ErrorHandlerProvider';
 import { MetadataResolver } from '../Metadata/MetadataResolver';
 import { GlobalMiddlewareRegistry } from '../Middleware/GlobalMiddlewareRegistry';
 import { TelemetryRegistry } from '../Telemetry/TelemetryRegistry';
+import { ValidationProvider } from '../Validation/ValidationProvider';
 import { RequestContext } from './RequestContext';
+import type { RouteInfo } from '../../Types/CommonTypes';
 import type { MetadataTypes } from '../../Types/MetadataTypes';
 import type { RouterTypes } from '../../Types/RouterTypes';
 import type { TelemetryTypes } from '../../Types/TelemetryTypes';
+import type { ValidationTypes } from '../../Types/ValidationTypes';
+import type { ArgValidator } from '../Metadata/MetadataResolver';
 
 /**
  * Options for configuring a request handler
@@ -139,6 +150,30 @@ export class RequestHandler {
   /** Cached telemetry hooks (`null` when no telemetry package is installed). */
   private fTelemetry: TelemetryTypes.Hooks | null | undefined;
 
+  /** Cached validation provider (`null` when the app does not bind one). */
+  private fValidationProvider: ValidationProvider | null | undefined;
+
+  /**
+   * Validates a resolved argument against its schema, compiled into the
+   * argument resolvers of every route.
+   *
+   * The provider is looked up on the first validated request rather than when
+   * the route is prepared, so one bound during setup is still picked up.
+   */
+  private readonly fValidator: ArgValidator = (schema: ValidationTypes.Schema, data: unknown) => {
+    if (this.fValidationProvider === undefined) {
+      this.fValidationProvider = this.gContainer.getOptional(ValidationProvider);
+    }
+
+    if (!this.fValidationProvider) {
+      this.gContainer.getOptional(Logger)?.warn('RequestHandler::ValidationProvider', 'Validation provider is not registered');
+
+      return undefined;
+    }
+
+    return this.fValidationProvider.validate(schema, data);
+  };
+
   /** Maximum request body size in bytes, `undefined` when unlimited. */
   private fBodyLimit: number | undefined = DEFAULT_BODY_LIMIT;
 
@@ -178,7 +213,10 @@ export class RequestHandler {
 
     // app-wide first, then the controller's, then the method's: sorting by
     // priority is stable, so this is the order at equal priority
-    const { beforeMiddlewares, afterMiddlewares } = this.buildMiddlewareChain([...globalMiddlewares, ...middlewares]);
+    const { beforeMiddlewares, afterMiddlewares } = this.buildMiddlewareChain([...globalMiddlewares, ...middlewares], {
+      controller: instance?.constructor?.name ?? 'Unknown',
+      handler: propertyName,
+    });
 
     const args = method.args.length <= 1 ? method.args : [...method.args].sort((a, b) => a.idx - b.idx);
     // a copy, so actions another application registers later never reach this route
@@ -189,31 +227,44 @@ export class RequestHandler {
     // expect the mutation to survive into the final one.
     const observesResponse = args.some((arg) => arg.type === 'response' || arg.type === 'custom');
 
-    // Routes without middlewares and without response-mutating actions never
-    // observe the intermediate response, so they can skip building one.
-    const simple = beforeMiddlewares.length === 0 && afterMiddlewares.length === 0 && actions.length === 0 && !observesResponse;
+    // `@Status`, `@SetHeader` and `@Redirect` do the same for every request,
+    // so what they make of the response is worked out here, once.
+    const staticActions = actions.every((action) => action.static === true);
+
+    // Routes without middlewares and without actions that depend on the request
+    // never observe the intermediate response, so they can skip building one.
+    const simple = beforeMiddlewares.length === 0 && afterMiddlewares.length === 0 && staticActions && !observesResponse;
+
+    const asyncArgs = args.some((arg) => MetadataResolver.isAsyncArg(arg));
 
     return {
       instance,
       propertyName,
       controller: instance?.constructor?.name,
       args,
-      argResolvers: MetadataResolver.compileArgs(args),
+      argResolvers: MetadataResolver.compileArgs(args, this.fValidator),
       middlewares: {
         beforeMiddlewares,
         afterMiddlewares,
       },
       actions,
       simple,
-      asyncArgs: args.some((arg) => MetadataResolver.isAsyncArg(arg)),
-      // The body can only be read once, and cloning is what makes it readable
-      // twice - at the cost of materializing a full native request per call.
-      // It is only skipped where nothing else can possibly read the body: a
-      // route with no middlewares that reads the body exactly once and does not
-      // receive the raw request.
+      observesResponse,
+      staticResponse: staticActions && actions.length > 0 && !observesResponse ? this.foldActions(actions) : undefined,
+      asyncArgs,
+      maybeAsyncArgs: !asyncArgs && args.some((arg) => MetadataResolver.isValidatedArg(arg)),
+      // The body can only be read once. Where something may read it after the
+      // handler's argument did - a middleware answering the response, a second
+      // body argument, an action that is handed the request, a handler or
+      // resolver holding the raw request
+      // - it is read once and shared, see `Utils/SharedBody`. Everywhere else
+      // it is read straight off the request, which is cheaper still. Before
+      // middlewares do not count: they are done by the time arguments resolve.
+      compression: resolveRouteCompression(method.meta?.compression),
       cloneBody:
-        !simple ||
-        args.some((arg) => arg.type === 'request') ||
+        !staticActions ||
+        afterMiddlewares.some((definition) => readsBody(definition.middleware)) ||
+        args.some((arg) => arg.type === 'request' || arg.type === 'custom') ||
         args.filter((arg) => arg.type === 'body' || arg.type === 'multipart-form-data').length > 1,
     };
   }
@@ -235,13 +286,18 @@ export class RequestHandler {
     const telemetry = this.telemetry;
 
     if (telemetry !== null) {
+      // settled inside the span, so what waits for the response still sees it
       const traced = (): Promise<Response> =>
-        telemetry.server({ request, name: request.method }, () => this.internalHandlePreflight(request)) as Promise<Response>;
+        telemetry.server({ request, name: request.method }, () => {
+          const response = this.internalHandlePreflight(request);
+
+          return context ? context.settle(response) : response;
+        }) as Promise<Response>;
 
       return context ? context.run(traced) : traced();
     }
 
-    return context ? context.run(() => this.internalHandlePreflight(request)) : this.internalHandlePreflight(request);
+    return context ? context.runRequest(() => this.internalHandlePreflight(request)) : this.internalHandlePreflight(request);
   }
 
   /**
@@ -307,8 +363,83 @@ export class RequestHandler {
     const context = this.requestContext;
 
     return context
-      ? context.run(() => this.internalHandleUnmatched(request, produce))
+      ? (context.runRequest(() => this.internalHandleUnmatched(request, produce)) as Promise<Response>)
       : this.internalHandleUnmatched(request, produce);
+  }
+
+  /**
+   * Answers a request that no route matched and no file can answer: a 405 when
+   * the path is routed for other methods, a 404 otherwise.
+   *
+   * Without global middlewares nothing can observe such a request, so the
+   * error response is built on the spot, synchronously when the error handler
+   * is. With them it goes through {@link RequestHandler.handleUnmatched}, so
+   * CORS and security headers reach it.
+   *
+   * @param {Request} request - The incoming HTTP request
+   * @param {string[]} allowed - The methods the path is routed for, empty for a 404
+   * @returns {Response | Promise<Response>} The HTTP response
+   */
+  public handleMiss(request: Request, allowed: string[]): Response | Promise<Response> {
+    const context = this.requestContext;
+
+    return context
+      ? context.runRequest(() => this.internalHandleMiss(request, allowed))
+      : this.internalHandleMiss(request, allowed);
+  }
+
+  /**
+   * Internal method behind {@link RequestHandler.handleMiss}.
+   *
+   * @param {Request} request - The incoming HTTP request
+   * @param {string[]} allowed - The methods the path is routed for, empty for a 404
+   * @returns {Response | Promise<Response>} The HTTP response
+   * @private
+   */
+  private internalHandleMiss(request: Request, allowed: string[]): Response | Promise<Response> {
+    const { beforeMiddlewares, afterMiddlewares } = this.globalChain();
+    const error = this.createMissError(allowed.length > 0);
+
+    if (beforeMiddlewares.length > 0 || afterMiddlewares.length > 0) {
+      return this.internalHandleUnmatched(request, (response) => {
+        if (allowed.length > 0) {
+          response.headers.set('allow', allowed.join(', '));
+        }
+
+        return Promise.reject(error);
+      });
+    }
+
+    const response = this.handleError(error);
+
+    if (allowed.length === 0) {
+      return response;
+    }
+
+    const allow = allowed.join(', ');
+
+    return response instanceof Promise ? response.then((settled) => withAllow(settled, allow)) : withAllow(response, allow);
+  }
+
+  /**
+   * The error a request no route matched is answered with.
+   *
+   * The default error handler serializes the error and lets go of it, so it is
+   * handed the same two instances for every miss: creating an error is most of
+   * what a 404 costs otherwise. Any other handler gets one of its own.
+   *
+   * @param {boolean} routed - Whether the path is routed for other methods
+   * @returns {Error} A `MethodNotAllowedError` when it is, a `NotFoundError` otherwise
+   * @private
+   */
+  private createMissError(routed: boolean): Error {
+    this.fErrorHandler ??= this.gContainer.get(ErrorHandlerProvider);
+
+    if (this.fErrorHandler?.constructor === DefaultErrorHandlerProvider) {
+      return routed ? METHOD_NOT_ALLOWED : NOT_FOUND;
+    }
+
+    return routed ? CoreErrors.METHOD_NOT_ALLOWED() : CoreErrors.ROUTE_NOT_FOUND();
   }
 
   /**
@@ -401,7 +532,7 @@ export class RequestHandler {
     }
 
     if (mode === MODE_CONTEXT) {
-      return (this.fRequestContext as RequestContext).run(() => this.dispatch(request, route));
+      return (this.fRequestContext as RequestContext).runRequest(() => this.dispatch(request, route));
     }
 
     if (mode === MODE_TELEMETRY) {
@@ -444,10 +575,16 @@ export class RequestHandler {
     route: RouterTypes.RouteMatched<RouterTypes.RouterHandler>,
   ): Response | Promise<Response> {
     const telemetry = this.fTelemetry as TelemetryTypes.Hooks;
+    const context = this.fRequestContext;
+    // settled inside the span, so what waits for the response still sees it
     const traced = (): Response | Promise<Response> =>
-      telemetry.server(toServerSpanContext(request, route.data), () => this.dispatch(request, route));
+      telemetry.server(toServerSpanContext(request, route.data), () => {
+        const response = this.dispatch(request, route);
 
-    return this.fRequestContext ? this.fRequestContext.run(traced) : traced();
+        return context ? context.settle(response) : response;
+      });
+
+    return context ? context.run(traced) : traced();
   }
 
   /**
@@ -479,7 +616,11 @@ export class RequestHandler {
     request: Request,
     route: RouterTypes.RouteMatched<RouterTypes.RouterHandler>,
   ): Response | Promise<Response> {
-    const { instance, propertyName, args, argResolvers, asyncArgs, cloneBody } = route.data;
+    const { instance, propertyName, args, argResolvers, asyncArgs, maybeAsyncArgs, cloneBody, staticResponse } = route.data;
+
+    if (staticResponse !== undefined) {
+      return this.handleStaticRequest(request, route, staticResponse);
+    }
 
     try {
       if (args.length === 0) {
@@ -503,9 +644,22 @@ export class RequestHandler {
 
       if (asyncArgs) {
         return this.gMetadataResolver.resolveCompiledArgValuesAsync(plan, event).then(
-          (values) => this.finalize(instance[propertyName](...values)),
+          (values) => this.callSimple(route.data, values),
           (error: unknown) => this.handleError(error),
         );
+      }
+
+      if (maybeAsyncArgs) {
+        const resolved = this.gMetadataResolver.resolveCompiledArgValuesMaybeAsync(plan, event);
+
+        if (resolved instanceof Promise) {
+          return resolved.then(
+            (values) => this.callSimple(route.data, values),
+            (error: unknown) => this.handleError(error),
+          );
+        }
+
+        return this.finalize(instance[propertyName](...resolved));
       }
 
       const values = this.gMetadataResolver.resolveCompiledArgValues(plan, event);
@@ -513,6 +667,172 @@ export class RequestHandler {
     } catch (error) {
       return this.handleError(error);
     }
+  }
+
+  /**
+   * Calls the handler of a simple route once its arguments settled.
+   *
+   * By then the request left the frame that catches a handler's error, so one
+   * thrown here would reject the response instead of reaching the error handler.
+   *
+   * @param {RouterTypes.RouterHandler} data - The route handler
+   * @param {unknown[]} values - The resolved handler arguments
+   * @returns {Response | Promise<Response>} The HTTP response
+   * @private
+   */
+  private callSimple(data: RouterTypes.RouterHandler, values: unknown[]): Response | Promise<Response> {
+    try {
+      return this.finalize(data.instance[data.propertyName](...values));
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /**
+   * Handles a simple route decorated with static actions: `@Status`,
+   * `@SetHeader`, `@Redirect`.
+   *
+   * What the actions do to the response was folded when the route was
+   * registered, so the request is served like any simple route, with another
+   * response init. An error of the handler gets the headers the actions set,
+   * as it does in the full pipeline, where actions run before the handler; an
+   * error resolving the arguments does not, as they resolve before the actions.
+   *
+   * @param {Request} request - The incoming HTTP request
+   * @param {RouterTypes.RouteMatched<RouterTypes.RouterHandler>} route - The matched route
+   * @param {RouterTypes.StaticResponse} fixed - The folded actions
+   * @returns {Response | Promise<Response>} The HTTP response
+   * @private
+   */
+  private handleStaticRequest(
+    request: Request,
+    route: RouterTypes.RouteMatched<RouterTypes.RouterHandler>,
+    fixed: RouterTypes.StaticResponse,
+  ): Response | Promise<Response> {
+    const { args, argResolvers, asyncArgs, cloneBody } = route.data;
+
+    if (args.length === 0) {
+      return this.callStatic(route.data, EMPTY_VALUES, fixed);
+    }
+
+    try {
+      const plan = argResolvers ?? MetadataResolver.compileArgs(args);
+      const event: RouterTypes.RouterEvent = {
+        data: route.data,
+        params: route.params,
+        request,
+        response: undefined as unknown as Response,
+        cloneBody,
+        bodyLimit: this.fBodyLimit,
+      };
+
+      const values = asyncArgs
+        ? this.gMetadataResolver.resolveCompiledArgValuesAsync(plan, event)
+        : this.gMetadataResolver.resolveCompiledArgValuesMaybeAsync(plan, event);
+
+      if (values instanceof Promise) {
+        return values.then(
+          (resolved) => this.callStatic(route.data, resolved, fixed),
+          (error: unknown) => this.handleError(error),
+        );
+      }
+
+      return this.callStatic(route.data, values, fixed);
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /**
+   * Calls the handler of a route with static actions and builds its response.
+   *
+   * @param {RouterTypes.RouterHandler} data - The route handler
+   * @param {unknown[]} values - The resolved handler arguments
+   * @param {RouterTypes.StaticResponse} fixed - The folded actions
+   * @returns {Response | Promise<Response>} The HTTP response
+   * @private
+   */
+  private callStatic(
+    data: RouterTypes.RouterHandler,
+    values: readonly unknown[],
+    fixed: RouterTypes.StaticResponse,
+  ): Response | Promise<Response> {
+    let result: unknown;
+
+    try {
+      result = data.instance[data.propertyName](...values);
+    } catch (error) {
+      return this.handleStaticError(error, fixed);
+    }
+
+    if (result instanceof Promise) {
+      return result.then(
+        (value: unknown) => this.createSimpleResponse(value, fixed),
+        (error: unknown) => this.handleStaticError(error, fixed),
+      );
+    }
+
+    return this.createSimpleResponse(result, fixed);
+  }
+
+  /**
+   * Turns an error of a handler with static actions into a response carrying
+   * the headers the actions set.
+   *
+   * @param {unknown} error - The error
+   * @param {RouterTypes.StaticResponse} fixed - The folded actions
+   * @returns {Response | Promise<Response>} The error response
+   * @private
+   */
+  private handleStaticError(error: unknown, fixed: RouterTypes.StaticResponse): Response | Promise<Response> {
+    const response = this.handleError(error);
+
+    return response instanceof Promise
+      ? response.then((settled) => mergeResponseHeaders(settled, fixed.source, false))
+      : mergeResponseHeaders(response, fixed.source, false);
+  }
+
+  /**
+   * Runs static actions once and keeps what they make of a response.
+   *
+   * @param {MetadataTypes.Action[]} actions - The actions of a route, all of them static
+   * @returns {RouterTypes.StaticResponse} The folded actions
+   * @private
+   */
+  private foldActions(actions: MetadataTypes.Action[]): RouterTypes.StaticResponse {
+    let source = this.createInitialResponse();
+
+    for (const action of actions) {
+      // a static action does not read the request, so there is none to hand it
+      const override = action.handler(undefined as unknown as Request, source);
+
+      if (override != null) {
+        source = this.processOverrideResponse(override, source);
+      }
+    }
+
+    // The same rules as `createFinalResponse`: a handler without a result
+    // answers 204 unless an action picked a status, and never claims to be JSON.
+    const noContent = source.status === 200;
+    const emptyHeaders = new Headers(source.headers);
+
+    if (emptyHeaders.get('content-type') === DEFAULT_CONTENT_TYPE) {
+      emptyHeaders.delete('content-type');
+    }
+
+    return {
+      source,
+      json: Object.freeze({
+        status: source.status,
+        statusText: source.statusText,
+        headers: toHeadersInit(source.headers),
+      }),
+      empty: Object.freeze({
+        status: noContent ? 204 : source.status,
+        statusText: noContent ? 'No Content' : source.statusText,
+        headers: toHeadersInit(emptyHeaders),
+      }),
+    };
   }
 
   /**
@@ -534,127 +854,332 @@ export class RequestHandler {
   }
 
   /**
-   * Internal method that handles the request processing logic.
-   * This is separated from handleRequest to allow running with or without request context.
+   * Runs a route through its middlewares, actions and handler.
+   *
+   * Nothing here is asynchronous by itself: every hook, the argument resolvers
+   * and the handler are called directly, and the request only leaves this frame
+   * when one of them returns a promise. A route whose middlewares and handler
+   * are synchronous is therefore answered with a `Response`, not a promise.
    *
    * @param {Request} request - The incoming HTTP request
    * @param {RouterTypes.RouteMatched<RouterTypes.RouterHandler>} route - The matched route with handler data
+   * @returns {Response | Promise<Response>} The HTTP response
+   * @private
+   */
+  private internalHandleRequest(
+    request: Request,
+    route: RouterTypes.RouteMatched<RouterTypes.RouterHandler>,
+  ): Response | Promise<Response> {
+    return this.advance({
+      request,
+      route,
+      // Only `@Response()` and a custom resolver hand the intermediate response
+      // to code that may expect a real one. Everything else gets by with a
+      // stand-in that costs nothing until a header is set on it.
+      response: route.data.observesResponse === false ? createPendingResponse() : this.createInitialResponse(),
+      stage: STAGE_BEFORE,
+      index: 0,
+      values: EMPTY_VALUES,
+      result: undefined,
+    });
+  }
+
+  /**
+   * Moves a request forward until it is answered or something has to be
+   * awaited, in which case it is picked up again by {@link RequestHandler.resume}.
+   *
+   * The order is the one a route always had: before middlewares (so auth and
+   * CORS run before the body is read), arguments, actions, the handler, after
+   * middlewares.
+   *
+   * @param {Pipeline} state - The request and how far it got
+   * @returns {Response | Promise<Response>} The HTTP response
+   * @private
+   */
+  private advance(state: Pipeline): Response | Promise<Response> {
+    const data = state.route.data;
+
+    try {
+      if (state.stage === STAGE_BEFORE) {
+        const chain = data.middlewares?.beforeMiddlewares ?? EMPTY_CHAIN;
+
+        while (state.index < chain.length) {
+          const hook = chain[state.index++];
+          const result = hook.middleware.onRequest?.(state.request, state.response, {
+            middlewareArgs: hook.args,
+            methodArgs: undefined,
+            route: hook.route,
+          });
+
+          if (result != null) {
+            if (isThenable(result)) {
+              return this.suspend(state, result, PENDING_HOOK);
+            }
+
+            const ended = this.applyHookResult(state, result);
+
+            if (ended !== undefined) {
+              return ended;
+            }
+          }
+        }
+
+        state.stage = STAGE_ARGS;
+      }
+
+      if (state.stage === STAGE_ARGS) {
+        state.stage = STAGE_HANDLER;
+
+        const args = data.args ?? EMPTY_ARGS;
+
+        if (args.length > 0) {
+          // Absent only for a handler assembled without `prepareHandler`.
+          const plan = data.argResolvers ?? MetadataResolver.compileArgs(args);
+          const event: RouterTypes.RouterEvent = {
+            data,
+            params: state.route.params,
+            request: state.request,
+            response: state.response,
+            cloneBody: data.cloneBody ?? true,
+            bodyLimit: this.fBodyLimit,
+          };
+
+          if (plan.length === 1) {
+            // The common case, a single `@Body()`: waiting for the value itself
+            // saves the promise that would wrap it into a list.
+            const value = plan[0](event);
+
+            if (value instanceof Promise) {
+              return this.suspend(state, value, PENDING_VALUE);
+            }
+
+            state.values = [value];
+          } else {
+            const values =
+              data.asyncArgs === false
+                ? this.gMetadataResolver.resolveCompiledArgValuesMaybeAsync(plan, event)
+                : this.gMetadataResolver.resolveCompiledArgValuesAsync(plan, event);
+
+            if (values instanceof Promise) {
+              return this.suspend(state, values, PENDING_VALUES);
+            }
+
+            state.values = values;
+          }
+        }
+      }
+
+      if (state.stage === STAGE_HANDLER) {
+        state.stage = STAGE_AFTER;
+        state.index = 0;
+
+        this.applyActions(state);
+
+        const result = data.instance[data.propertyName](...state.values);
+
+        if (result instanceof Promise) {
+          return this.suspend(state, result, PENDING_RESULT);
+        }
+
+        state.result = result;
+      }
+
+      const chain = data.middlewares?.afterMiddlewares ?? EMPTY_CHAIN;
+
+      while (state.index < chain.length) {
+        const hook = chain[state.index++];
+        const result = hook.middleware.onResponse?.(state.request, state.response, state.result);
+
+        if (result != null) {
+          if (isThenable(result)) {
+            return this.suspend(state, result, PENDING_HOOK);
+          }
+
+          const ended = this.applyHookResult(state, result);
+
+          if (ended !== undefined) {
+            return ended;
+          }
+        }
+      }
+
+      return this.complete(state);
+    } catch (error) {
+      return this.fail(state, error);
+    }
+  }
+
+  /**
+   * Waits for a hook, the arguments or the handler, then goes on with the request.
+   *
+   * @param {Pipeline} state - The request and how far it got
+   * @param {PromiseLike<unknown>} pending - What is being waited for
+   * @param {number} kind - What the settled value is: a hook result, the argument values, a single one, or the handler result
    * @returns {Promise<Response>} The HTTP response
    * @private
    */
-  private async internalHandleRequest(
-    request: Request,
-    route: RouterTypes.RouteMatched<RouterTypes.RouterHandler>,
-  ): Promise<Response> {
-    // Outside the try, so an error response still gets the headers set so far.
-    let fakeResponse = this.createInitialResponse();
+  private suspend(state: Pipeline, pending: PromiseLike<unknown>, kind: number): Promise<Response> {
+    return Promise.resolve(pending).then(
+      (value) => this.resume(state, value, kind),
+      (error: unknown) => this.fail(state, error),
+    );
+  }
 
-    try {
-      const {
-        instance,
-        propertyName,
-        actions = [],
-        args = [],
-        middlewares = { beforeMiddlewares: [], afterMiddlewares: [] },
-        cloneBody = true,
-      } = route.data;
+  /**
+   * Picks a request up where {@link RequestHandler.suspend} left it.
+   *
+   * @param {Pipeline} state - The request and how far it got
+   * @param {unknown} value - The settled value
+   * @param {number} kind - What the value is
+   * @returns {Response | Promise<Response>} The HTTP response
+   * @private
+   */
+  private resume(state: Pipeline, value: unknown, kind: number): Response | Promise<Response> {
+    if (kind === PENDING_VALUE) {
+      state.values = [value];
+    } else if (kind === PENDING_VALUES) {
+      state.values = value as unknown[];
+    } else if (kind === PENDING_RESULT) {
+      state.result = value;
+    } else if (value != null) {
+      let ended: Response | undefined;
 
-      // Validation middlewares are sorted last, see prepareHandler.
-      const before = middlewares.beforeMiddlewares;
-      let validationStart = before.findIndex((m) => m.middleware instanceof ValidationMiddleware);
-      if (validationStart === -1) {
-        validationStart = before.length;
+      try {
+        ended = this.applyHookResult(state, value as Response | ResponseInit);
+      } catch (error) {
+        return this.fail(state, error);
       }
 
-      // 1. Call before route middlewares, so auth and CORS run before the body is read
-      if (validationStart > 0) {
-        const beforeResult = await this.executeMiddlewares(
-          validationStart === before.length ? before : before.slice(0, validationStart),
-          {
-            request,
-            response: fakeResponse,
-            methodArgs: undefined,
-            handlerResponse: undefined,
-            executeRequest: true,
-            executeResponse: false,
-          },
-        );
-        if (beforeResult.earlyReturn) {
-          return mergeResponseHeaders(beforeResult.earlyReturn, beforeResult.response, false);
-        }
-        fakeResponse = beforeResult.response;
+      if (ended !== undefined) {
+        return ended;
       }
-
-      // 2. Resolve all args
-      const resolvedArgs =
-        args.length > 0
-          ? await this.gMetadataResolver.resolveArgs(args, {
-              data: route.data,
-              params: route.params,
-              request,
-              response: fakeResponse,
-              cloneBody,
-              bodyLimit: this.fBodyLimit,
-            })
-          : [];
-
-      // 2b. Validate the resolved args
-      if (validationStart < before.length) {
-        const validationResult = await this.executeMiddlewares(before.slice(validationStart), {
-          request,
-          response: fakeResponse,
-          methodArgs: resolvedArgs,
-          handlerResponse: undefined,
-          executeRequest: true,
-          executeResponse: false,
-        });
-        if (validationResult.earlyReturn) {
-          return mergeResponseHeaders(validationResult.earlyReturn, validationResult.response, false);
-        }
-        fakeResponse = validationResult.response;
-      }
-
-      // 3. Call every actions
-      for (const action of actions) {
-        const actionResponse = action.handler(request, fakeResponse);
-        if (actionResponse != null) {
-          fakeResponse = this.processOverrideResponse(actionResponse, fakeResponse);
-        }
-      }
-
-      // 4. Call current route handler
-      let handlerResponse = instance[propertyName].call(instance, ...toValues(resolvedArgs));
-      if (handlerResponse instanceof Promise) {
-        handlerResponse = await handlerResponse;
-      }
-
-      // 5. Call after route middlewares
-      if (middlewares.afterMiddlewares.length > 0) {
-        const afterResult = await this.executeMiddlewares(middlewares.afterMiddlewares, {
-          request,
-          response: fakeResponse,
-          methodArgs: resolvedArgs,
-          handlerResponse,
-          executeRequest: false,
-          executeResponse: true,
-        });
-        if (afterResult.earlyReturn) {
-          return mergeResponseHeaders(afterResult.earlyReturn, afterResult.response, false);
-        }
-        fakeResponse = afterResult.response;
-      }
-
-      // 6. If handlerResponse is already instance of Response, return it with
-      //    the headers middlewares and actions set on the intermediate response
-      if (handlerResponse instanceof Response) {
-        return mergeResponseHeaders(handlerResponse, fakeResponse);
-      }
-
-      // 7. Otherwise prepare new response
-      return this.createFinalResponse(fakeResponse, handlerResponse, 200, 'OK');
-    } catch (error) {
-      return mergeResponseHeaders(await this.handleError(error), fakeResponse, false);
     }
+
+    return this.advance(state);
+  }
+
+  /**
+   * Applies what a middleware hook returned: a `Response` ends the request, a
+   * `ResponseInit` is merged into the intermediate response and the request
+   * goes on.
+   *
+   * @param {Pipeline} state - The request and how far it got
+   * @param {Response | ResponseInit} result - The value the hook returned
+   * @returns {Response | undefined} The response the request ends with, if it does
+   * @private
+   */
+  private applyHookResult(state: Pipeline, result: Response | ResponseInit): Response | undefined {
+    if (result instanceof PendingResponse) {
+      // a hook that returned the intermediate response it was handed
+      discardResult(state.result);
+
+      return result.toResponse();
+    }
+
+    if (result instanceof Response) {
+      // the hook answers in place of the handler, whose result is not sent
+      discardResult(state.result);
+
+      return mergeResponseHeaders(result, state.response, false);
+    }
+
+    state.response = this.processOverrideResponse(result, state.response);
+
+    return undefined;
+  }
+
+  /**
+   * Runs the actions of a route on the intermediate response.
+   *
+   * Static actions were folded when the route was registered. As long as no
+   * middleware changed the response before them, what they make of it is known,
+   * and the response is replaced by one that starts from there.
+   *
+   * @param {Pipeline} state - The request and how far it got
+   * @returns {void}
+   * @private
+   */
+  private applyActions(state: Pipeline): void {
+    const actions = state.route.data.actions ?? EMPTY_ACTIONS;
+
+    if (actions.length === 0) {
+      return;
+    }
+
+    const fixed = state.route.data.staticResponse;
+
+    if (fixed !== undefined && isUntouched(state.response)) {
+      state.response = createPendingResponse(fixed);
+
+      return;
+    }
+
+    for (const action of actions) {
+      const override = action.handler(state.request, state.response);
+
+      if (override != null) {
+        state.response = this.processOverrideResponse(override, state.response);
+      }
+    }
+  }
+
+  /**
+   * Builds the response of a request that went through the whole pipeline.
+   *
+   * @param {Pipeline} state - The request, with the handler result
+   * @returns {Response} The HTTP response
+   * @private
+   */
+  private complete(state: Pipeline): Response {
+    const { response, result } = state;
+
+    // A response of the handler's own gets the headers middlewares and actions
+    // set on the intermediate one.
+    if (result instanceof Response) {
+      return mergeResponseHeaders(result, response);
+    }
+
+    // A stream is answered like a response of the handler's own, except that it
+    // takes the status the actions and middlewares chose.
+    if (isStream(result)) {
+      return createStreamResponse(result, response.status, response);
+    }
+
+    // No middleware set a header or a status, so the response is the one a
+    // route without middlewares answers with, built from a shared init.
+    if (isUntouched(response)) {
+      return this.createSimpleResponse(result, response.fixed);
+    }
+
+    return this.createFinalResponse(response, result, 200, 'OK');
+  }
+
+  /**
+   * Answers a request the pipeline failed on with the response of the error
+   * handler, carrying the headers set on the intermediate response so far.
+   *
+   * @param {Pipeline} state - The request and how far it got
+   * @param {unknown} error - The error
+   * @returns {Response | Promise<Response>} The error response
+   * @private
+   */
+  private fail(state: Pipeline, error: unknown): Response | Promise<Response> {
+    // an after-middleware failed on a result that will not be sent any more
+    discardResult(state.result);
+
+    const response = this.handleError(error);
+
+    // When no middleware asked for the headers of the intermediate response
+    // and no action set one, it has nothing the error response should carry.
+    // Looked at once the error handler is done, which may itself be handed
+    // the response. An answer the runtime marks as fetched still goes through
+    // the merge, which drops the encoding of its already decoded body.
+    const merge = (settled: Response): Response =>
+      isUntouched(state.response) && state.response.fixed === undefined && !isFetched(settled)
+        ? settled
+        : mergeResponseHeaders(settled, state.response, false);
+
+    return response instanceof Promise ? response.then(merge) : merge(response);
   }
 
   /**
@@ -705,10 +1230,31 @@ export class RequestHandler {
    * Serializes a handler result into the final response of a simple route.
    *
    * @param handlerResponse - The value returned by the route handler
+   * @param fixed - The folded static actions of the route, when it has any
    * @returns The final Response object
    * @private
    */
-  private createSimpleResponse(handlerResponse: unknown): Response {
+  private createSimpleResponse(handlerResponse: unknown, fixed?: RouterTypes.StaticResponse): Response {
+    if (fixed !== undefined) {
+      if (handlerResponse instanceof Response) {
+        return mergeResponseHeaders(handlerResponse, fixed.source);
+      }
+
+      if (isStream(handlerResponse)) {
+        return createStreamResponse(handlerResponse, fixed.source.status, fixed.source);
+      }
+
+      if (handlerResponse === undefined) {
+        return new FastResponse(null, fixed.empty);
+      }
+
+      assertSerializable(handlerResponse);
+
+      const text = JSON.stringify(handlerResponse);
+
+      return rememberBody(new FastResponse(text, fixed.json), text);
+    }
+
     if (handlerResponse instanceof Response) {
       return handlerResponse;
     }
@@ -718,7 +1264,15 @@ export class RequestHandler {
       return new FastResponse(null, NO_CONTENT_RESPONSE_INIT);
     }
 
-    return new FastResponse(JSON.stringify(handlerResponse), JSON_RESPONSE_INIT);
+    if (isStream(handlerResponse)) {
+      return createStreamResponse(handlerResponse, 200);
+    }
+
+    assertSerializable(handlerResponse);
+
+    const text = JSON.stringify(handlerResponse);
+
+    return rememberBody(new FastResponse(text, JSON_RESPONSE_INIT), text);
   }
 
   /**
@@ -745,15 +1299,19 @@ export class RequestHandler {
    * arguments, so a stricter requirement is never dropped in favour of a looser one.
    *
    * @param {MetadataTypes.Middleware[]} middlewares - Middleware definitions, route ones first
+   * @param {RouteInfo} [route] - The route the chain belongs to, handed to every middleware
    * @returns The before and after chains
    * @private
    */
-  private buildMiddlewareChain(middlewares: MetadataTypes.Middleware[]): {
+  private buildMiddlewareChain(
+    middlewares: MetadataTypes.Middleware[],
+    route?: RouteInfo,
+  ): {
     beforeMiddlewares: RouterTypes.MiddlewareDefinition[];
     afterMiddlewares: RouterTypes.MiddlewareDefinition[];
   } {
     const uniqueMiddlewares: MetadataTypes.Middleware[] = [];
-    for (const m of middlewares) {
+    for (const m of resolveSlots(middlewares)) {
       const index = uniqueMiddlewares.findIndex((unique) => isSameMiddleware(unique, m));
 
       if (index === -1) {
@@ -772,20 +1330,15 @@ export class RequestHandler {
     const resolvedMiddlewares = uniqueMiddlewares.map((m) => ({
       ...m,
       middleware: this.gContainer.resolve(m.middleware),
+      ...(route ? { route } : {}),
     }));
 
     // get middleware types
     const beforeMiddlewares = resolvedMiddlewares.filter((m) => !!m.middleware.onRequest);
     const afterMiddlewares = resolvedMiddlewares.filter((m) => !!m.middleware.onResponse);
 
-    // sort middlewares by priority, validation always runs last: it needs the
-    // resolved arguments, and they are only resolved once auth, CORS and the
-    // rest of the before middlewares let the request through
-    beforeMiddlewares.sort(
-      (a, b) =>
-        Number(a.middleware instanceof ValidationMiddleware) - Number(b.middleware instanceof ValidationMiddleware) ||
-        (a?.priority ?? 999) - (b?.priority ?? 999),
-    );
+    // sort middlewares by priority
+    beforeMiddlewares.sort((a, b) => (a?.priority ?? 999) - (b?.priority ?? 999));
     afterMiddlewares.sort((a, b) => (a?.priority ?? 999) - (b?.priority ?? 999));
 
     return { beforeMiddlewares, afterMiddlewares };
@@ -827,6 +1380,7 @@ export class RequestHandler {
     const hookResponse = await hook.middleware.onRequest?.(request, response, {
       middlewareArgs: hook.args,
       methodArgs,
+      route: hook.route,
     });
 
     return hookResponse ?? null;
@@ -950,15 +1504,21 @@ export class RequestHandler {
       });
     }
 
+    if (fakeResponseBody === null) {
+      assertSerializable(handlerResponse);
+    }
+
     const body = fakeResponseBody ?? JSON.stringify(handlerResponse);
 
     // FastResponse leaves the body untouched until it is written to the socket,
     // while the global Response would immediately wrap it in a ReadableStream.
-    return new FastResponse(body, {
+    const response = new FastResponse(body, {
       status: fakeResponse.status ?? defaultStatus,
       statusText: fakeResponse.statusText ?? defaultStatusText,
       headers: fakeResponse.headers,
     });
+
+    return typeof body === 'string' ? rememberBody(response, body) : response;
   }
 
   /**
@@ -1007,6 +1567,295 @@ export class RequestHandler {
   }
 }
 
+/** The errors of a miss, shared by every request the default error handler answers. */
+const NOT_FOUND = shareError(CoreErrors.ROUTE_NOT_FOUND());
+const METHOD_NOT_ALLOWED = shareError(CoreErrors.METHOD_NOT_ALLOWED());
+
+/**
+ * Sets the `Allow` header of a 405 response.
+ *
+ * @param {Response} response - The response
+ * @param {string} allow - The methods the path is routed for
+ * @returns {Response} The response, or a copy of it when its headers are immutable
+ */
+function withAllow(response: Response, allow: string): Response {
+  try {
+    response.headers.set('allow', allow);
+
+    return response;
+  } catch {
+    return mergeResponseHeaders(response, new FastResponse(undefined, { headers: { allow } }), false);
+  }
+}
+
+/** Arguments of a handler that takes none. */
+const EMPTY_VALUES: readonly unknown[] = Object.freeze([]);
+
+/** Fallbacks for a handler assembled without `prepareHandler`. */
+const EMPTY_CHAIN: readonly RouterTypes.MiddlewareDefinition[] = Object.freeze([]);
+const EMPTY_ARGS: MetadataTypes.Arg[] = [];
+const EMPTY_ACTIONS: readonly MetadataTypes.Action[] = Object.freeze([]);
+
+/** Where a request is in the pipeline. */
+const STAGE_BEFORE = 0;
+const STAGE_ARGS = 1;
+const STAGE_HANDLER = 2;
+const STAGE_AFTER = 3;
+
+/** What a suspended request is waiting for. */
+const PENDING_HOOK = 0;
+const PENDING_VALUES = 1;
+const PENDING_RESULT = 2;
+const PENDING_VALUE = 3;
+
+/**
+ * One request on its way through the pipeline: what
+ * {@link RequestHandler.advance} needs to go on after waiting for a promise.
+ */
+interface Pipeline {
+  request: Request;
+  route: RouterTypes.RouteMatched<RouterTypes.RouterHandler>;
+  /** The intermediate response middlewares and actions work on. */
+  response: Response;
+  stage: number;
+  /** Position in the middleware chain of the current stage. */
+  index: number;
+  values: readonly unknown[];
+  result: unknown;
+}
+
+/**
+ * The intermediate response of a route nothing takes a real one from.
+ *
+ * Middlewares and actions read its status and set headers on it, and that is
+ * all they do with it, so it holds a status and creates its `Headers` the first
+ * time something asks for them. Until then the final response can be built from
+ * a shared init, which is what makes a middleware that only looks at the
+ * request nearly free. Creating a `Response` per request for this costs more
+ * than everything else the pipeline does on Bun.
+ *
+ * It answers `instanceof Response`, but has no body to read or clone.
+ */
+class PendingResponse {
+  /** The folded static actions this response starts from, if any. */
+  public readonly fixed: RouterTypes.StaticResponse | undefined;
+
+  private fHeaders: Headers | undefined = undefined;
+
+  constructor(fixed: RouterTypes.StaticResponse | undefined) {
+    this.fixed = fixed;
+  }
+
+  /** Whether anything asked for the headers, and so may have changed them. */
+  public get touched(): boolean {
+    return this.fHeaders !== undefined;
+  }
+
+  public get headers(): Headers {
+    return (this.fHeaders ??= new Headers(this.fixed === undefined ? INITIAL_RESPONSE_HEADERS : this.fixed.json.headers));
+  }
+
+  public get status(): number {
+    return this.fixed === undefined ? 200 : this.fixed.source.status;
+  }
+
+  public get statusText(): string {
+    return this.fixed === undefined ? 'OK' : this.fixed.source.statusText;
+  }
+
+  public get ok(): boolean {
+    return this.status >= 200 && this.status < 300;
+  }
+
+  public get body(): null {
+    return null;
+  }
+
+  public get bodyUsed(): boolean {
+    return false;
+  }
+
+  public get type(): ResponseType {
+    return 'default';
+  }
+
+  public get url(): string {
+    return '';
+  }
+
+  public get redirected(): boolean {
+    return false;
+  }
+
+  /**
+   * @returns {Response} A real response with this status and these headers
+   */
+  public toResponse(): Response {
+    return new FastResponse(null, { status: this.status, statusText: this.statusText, headers: this.headers });
+  }
+}
+
+// So a middleware that checks what it was handed still recognises a response.
+Object.setPrototypeOf(PendingResponse.prototype, Response.prototype);
+
+/**
+ * Creates the intermediate response of a route nothing takes a real one from.
+ *
+ * @param {RouterTypes.StaticResponse} [fixed] - The folded static actions to start from
+ * @returns {Response} The stand-in
+ */
+function createPendingResponse(fixed?: RouterTypes.StaticResponse): Response {
+  return new PendingResponse(fixed) as unknown as Response;
+}
+
+/**
+ * Whether an intermediate response is still what the pipeline created: no
+ * middleware or action replaced it, and nothing asked for its headers.
+ *
+ * @param {Response} response - The intermediate response
+ * @returns {boolean} True when nothing can have changed it
+ */
+function isUntouched(response: Response): response is Response & PendingResponse {
+  return response instanceof PendingResponse && !response.touched;
+}
+
+/**
+ * Whether a response came from `fetch()`, where the runtime says so through
+ * its `type`: Node and Deno do, Bun does not. The same test the merge uses to
+ * decide about its cleanup. One built with the framework's own response class
+ * on Node did not, and is not asked: reading `type` there makes it build the
+ * native response it exists to avoid.
+ *
+ * @param {Response} response - The response
+ * @returns {boolean} True for a fetched response
+ */
+function isFetched(response: Response): boolean {
+  // By prototype, not `instanceof`: that class answers it for every native
+  // response too, a fetched one included. Where the class is the global
+  // `Response`, as on Bun and Deno, the prototype says nothing and `type` is cheap.
+  if ((FastResponse as unknown) !== globalThis.Response && Object.getPrototypeOf(response) === FastResponse.prototype) {
+    return false;
+  }
+
+  return response.type === 'basic' || response.type === 'cors';
+}
+
+/**
+ * Tells whether a handler returned a stream to send as the response body.
+ *
+ * The `typeof` check comes first, so a handler that returned a string, a
+ * number or nothing does not pay for the `instanceof`.
+ *
+ * @param {unknown} value - What the handler returned
+ * @returns {boolean} True for a `ReadableStream`
+ */
+function isStream(value: unknown): value is ReadableStream<Uint8Array> {
+  return typeof value === 'object' && value !== null && value instanceof ReadableStream;
+}
+
+/**
+ * Wraps a stream a handler returned into the response that sends it, with the
+ * headers middlewares and actions set on the intermediate response.
+ *
+ * The content type is, in this order: the `type` given to `@Stream()`, one set
+ * on the intermediate response (`@SetHeader('Content-Type', ...)`), the one
+ * the first chunk implied, and `application/octet-stream`, as a stream of
+ * unknown content is bytes.
+ *
+ * @param {ReadableStream<Uint8Array>} stream - The stream
+ * @param {number} status - The status to answer with
+ * @param {Response} [source] - The intermediate response, when the route has one
+ * @returns {Response} The streaming response
+ */
+function createStreamResponse(stream: ReadableStream<Uint8Array>, status: number, source?: Response): Response {
+  markLiveStream(stream);
+
+  const type = getStreamType(stream);
+  const created = new FastResponse(stream, { status, headers: type ? { 'content-type': type } : undefined });
+  const response = source ? mergeResponseHeaders(created, source) : created;
+
+  if (!response.headers.has('content-type')) {
+    response.headers.set('content-type', getStreamGuessedType(stream) ?? 'application/octet-stream');
+  }
+
+  return response;
+}
+
+/**
+ * Releases a handler result that is not going to be sent: a hook answered in
+ * its place, or failed after the handler ran. A stream nobody reads would
+ * otherwise stay open, with its generator paused and its timers running.
+ *
+ * @param {unknown} result - What the handler returned, if it ran
+ * @returns {void}
+ */
+function discardResult(result: unknown): void {
+  if (typeof result !== 'object' || result === null) {
+    return;
+  }
+
+  try {
+    const stream = result instanceof Response ? result.body : result;
+
+    if (stream instanceof ReadableStream && !stream.locked) {
+      stream.cancel().catch(() => {});
+    }
+  } catch {
+    // nothing to release
+  }
+}
+
+/**
+ * Refuses a result that can only be streamed but was returned from a handler
+ * that does not stream. Serialized as JSON, an async generator is `{}` and a
+ * Node `Readable` its internal state, which is never what was meant.
+ *
+ * @param {unknown} value - What the handler returned, already known not to be a `Response` or a `ReadableStream`
+ * @returns {void}
+ * @throws {TypeError} When the value is an async iterable
+ */
+function assertSerializable(value: unknown): void {
+  if (typeof value === 'object' && value !== null && (value as AsyncIterable<unknown>)[Symbol.asyncIterator] !== undefined) {
+    throw CoreErrors.STREAM_WITHOUT_DECORATOR();
+  }
+}
+
+/**
+ * Whether a middleware hook returned something to wait for.
+ *
+ * @param {object} value - What the hook returned
+ * @returns {boolean} True for a promise or any other thenable
+ */
+function isThenable(value: object): value is PromiseLike<Response | ResponseInit | void> {
+  return typeof (value as { then?: unknown }).then === 'function';
+}
+
+/**
+ * Turns headers into a response init that can be reused across requests: a
+ * plain record, which a response is built from fastest, or pairs when a header
+ * is set more than once.
+ *
+ * @param {Headers} headers - The headers
+ * @returns {HeadersInit} A frozen record or list of pairs
+ */
+function toHeadersInit(headers: Headers): HeadersInit {
+  const pairs = [...headers];
+  const record = Object.fromEntries(pairs);
+
+  return Object.freeze(Object.keys(record).length === pairs.length ? record : pairs) as HeadersInit;
+}
+
+/**
+ * Whether a middleware may read the request body. It may, unless its class
+ * says otherwise with `static readsBody = false`.
+ *
+ * @param {object} middleware - The middleware instance
+ * @returns {boolean} False only for a middleware that declared it never reads the body
+ */
+function readsBody(middleware: object): boolean {
+  return (middleware.constructor as { readsBody?: boolean } | undefined)?.readsBody !== false;
+}
+
 /**
  * Builds the span context for a matched route.
  *
@@ -1025,22 +1874,6 @@ function toServerSpanContext(request: Request, handler: RouterTypes.RouterHandle
     controller: handler.controller,
     handler: handler.propertyName,
   };
-}
-
-/**
- * Extracts the resolved values of already resolved arguments.
- *
- * @param {MetadataTypes.Arg[]} args - Resolved arguments
- * @returns {unknown[]} The values in handler parameter order
- */
-function toValues(args: MetadataTypes.Arg[]): unknown[] {
-  const values: unknown[] = [];
-
-  for (let i = 0; i < args.length; i++) {
-    values.push(args[i].resolved);
-  }
-
-  return values;
 }
 
 /**
@@ -1113,8 +1946,8 @@ function mergeResponseHeaders(target: Response, source: Response, ownsBody: bool
   }
 
   // A cookie the target set itself wins over a middleware cookie of the same name.
-  const targetCookies = new Set(target.headers.getSetCookie().map(toCookieName));
-  const cookies = source.headers.getSetCookie().filter((cookie) => !targetCookies.has(toCookieName(cookie)));
+  const targetCookies = new Set(target.headers.getSetCookie().map(getSetCookieName));
+  const cookies = source.headers.getSetCookie().filter((cookie) => !targetCookies.has(getSetCookieName(cookie)));
 
   // A response from `fetch()` carries an already decoded body, but still the
   // encoding and length of the original one - sent as is, the client would
@@ -1170,38 +2003,15 @@ function mergeResponseHeaders(target: Response, source: Response, ownsBody: bool
 }
 
 /**
- * Merges two `Vary` header values, keeping each token once.
+ * Reads what `@Compression()` left on a route.
  *
- * @param {string} target - The value of the response being sent
- * @param {string} source - The value set on the intermediate response
- * @returns {string} The merged value, `*` when either side varies on everything
+ * @param {unknown} value - The `compression` entry of the route's metadata
+ * @returns {RouterTypes.RouteCompression | false | undefined} False when the route opted out, its options when it has any
  */
-function mergeVary(target: string, source: string): string {
-  const tokens = target
-    .split(',')
-    .map((token) => token.trim())
-    .filter(Boolean);
-  const seen = new Set(tokens.map((token) => token.toLowerCase()));
-
-  for (const raw of source.split(',')) {
-    const token = raw.trim();
-
-    if (token && !seen.has(token.toLowerCase())) {
-      seen.add(token.toLowerCase());
-      tokens.push(token);
-    }
+function resolveRouteCompression(value: unknown): RouterTypes.RouteCompression | false | undefined {
+  if (value === false) {
+    return false;
   }
 
-  return seen.has('*') ? '*' : tokens.join(', ');
-}
-
-/**
- * Extracts the name from a `Set-Cookie` header value.
- *
- * @param {string} cookie - The header value, e.g. `session=abc; HttpOnly`
- * @returns {string} The cookie name, e.g. `session`
- */
-function toCookieName(cookie: string): string {
-  const index = cookie.indexOf('=');
-  return (index === -1 ? cookie : cookie.slice(0, index)).trim();
+  return typeof value === 'object' && value !== null ? (value as RouterTypes.RouteCompression) : undefined;
 }

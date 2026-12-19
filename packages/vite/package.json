@@ -35,7 +35,7 @@
   },
   "dependencies": {
     "@vercube/scan": "workspace:*",
-    "chokidar": "6.0.0",
+    "chokidar": "6.0.1",
     "defu": "catalog:",
     "env-runner": "catalog:",
     "pathe": "catalog:",
@@ -47,7 +47,7 @@
   },
   "devDependencies": {
     "@vercube/core": "workspace:*",
-    "vite": "^8.3.8"
+    "vite": "^8.4.2"
   },
   "publishConfig": {
     "access": "public"

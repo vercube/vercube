@@ -97,5 +97,30 @@ describe('HttpError', () => {
       const errorInstance = new HttpError(400);
       expect(errorInstance.stack).toBeDefined();
     });
+
+    it('should name the error and start the stack where it was thrown', () => {
+      function throwing(): never {
+        throw new NotFoundError('Order not found');
+      }
+
+      let error: unknown;
+
+      try {
+        throwing();
+      } catch (error_) {
+        error = error_;
+      }
+
+      const [head, first] = (error as Error).stack!.split('\n');
+
+      expect(head).toBe('NotFoundError: Order not found');
+      // the frame of the function that threw, not one of a constructor
+      expect(first).toContain('throwing');
+    });
+
+    // its fields are what an error is answered with
+    it('should not have the stack among its fields', () => {
+      expect(Object.keys(new NotFoundError('Order not found'))).toEqual(['status', 'name', 'message']);
+    });
   });
 });

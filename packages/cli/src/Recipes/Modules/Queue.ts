@@ -57,6 +57,8 @@ const DRIVERS: Record<string, { strategy: string; options?: string; setup?: (pro
     setup: (project) => {
       // BullMQ loads ioredis at runtime without depending on it
       project.addDependencies({ bullmq: VERSIONS.bullmq, ioredis: VERSIONS.ioredis });
+      // the native MessagePack decoder of BullMQ
+      project.allowBuilds(['msgpackr-extract']);
       useRedis(project);
     },
   },
@@ -105,8 +107,6 @@ export const queueRecipe = defineRecipe<{ driver: string }>({
     const strategy = `defineQueueStrategy({ strategy: ${driver.strategy}${driver.options ? `, initOptions: ${driver.options}` : ''} })`;
 
     project.addDependencies({ '@vercube/queue': 'latest' });
-    // the native MessagePack decoder of BullMQ, an optional dependency of the module whatever the driver
-    project.allowBuilds(['msgpackr-extract']);
     driver.setup?.(project);
     project.addPlugin({
       name: 'QueuePlugin',

@@ -99,8 +99,21 @@ export namespace ConfigTypes {
      * The typed route map for `@vercube/client`, written by `vercube build`,
      * `vercube dev`, `vercube typegen` and the Vite plugin.
      *
-     * On by default when the project depends on `@vercube/client`. `false`
-     * turns it off; an object turns it on and sets where it is written.
+     * `false` turns it off. `true` or an object turns it on, in dev and after a
+     * build; an object also sets where it is written.
+     *
+     * The default, when the option is not set:
+     *
+     * - `vercube dev` and the Vite dev server: on for a project whose
+     *   `package.json` lists `@vercube/client` or `vercube`, or whose
+     *   workspace root lists `vercube`.
+     * - `vercube build` and `vite build`: on only for a project that lists
+     *   `@vercube/client` itself. Writing the map there runs the built
+     *   application once to read its routes, which executes its code
+     *   (top-level code, `setup`, `@Init` hooks). A project on `vercube` gets
+     *   its map in dev, with `vercube typegen`, or after a build with
+     *   `typegen: true`.
+     * - `vercube typegen`: always on, unless the option is `false`.
      */
     typegen?: boolean | TypegenOptions;
   }
@@ -191,7 +204,8 @@ export namespace ConfigTypes {
     /**
      * Close the application on these process signals and exit once it is
      * closed, `true` meaning `SIGTERM` and `SIGINT`. A second signal exits
-     * right away.
+     * right away. With a list, a signal left out of it ends the process at
+     * once, as it does for any Node process that does not listen for it.
      * @default true when `health` is on, false otherwise
      */
     handleSignals?: boolean | string[];
@@ -213,6 +227,55 @@ export namespace ConfigTypes {
      * @default 5000 when `health` is on, 0 otherwise
      */
     drainDelay?: number;
+  }
+
+  /** A content coding a response can be compressed with. */
+  export type CompressionEncoding = 'br' | 'gzip' | 'deflate' | 'zstd';
+
+  /**
+   * Response compression settings.
+   */
+  export interface CompressionOptions {
+    /**
+     * The encodings to offer, most preferred first. The client's
+     * `Accept-Encoding` decides among them, and the order here settles a tie.
+     * One the runtime cannot produce is left out.
+     *
+     * @default ['br', 'gzip', 'deflate']
+     */
+    encodings?: CompressionEncoding[];
+
+    /**
+     * Smallest body, in bytes, that is compressed.
+     *
+     * @default 1024
+     */
+    threshold?: number;
+
+    /**
+     * Compression level, one for every encoding or one per encoding. Brotli
+     * takes 0 to 11, gzip and deflate 0 to 9, Zstandard 1 to 22.
+     *
+     * @default { br: 4, gzip: 6, deflate: 6, zstd: 3 }
+     */
+    level?: number | Partial<Record<CompressionEncoding, number>>;
+
+    /**
+     * Compresses streamed responses too: `@Stream()`, `@Sse()` and a returned
+     * `ReadableStream`. Every chunk is flushed as it is written, so nothing
+     * is held back. A route decides for itself with `@Compression({ streams })`.
+     *
+     * @default false
+     */
+    streams?: boolean;
+
+    /**
+     * Serves `file.br` or `file.gz` next to a static file when the client
+     * accepts it, instead of compressing the file on every request.
+     *
+     * @default true
+     */
+    precompressed?: boolean;
   }
 
   /**
@@ -253,6 +316,15 @@ export namespace ConfigTypes {
      * @default true
      */
     requestContext?: boolean;
+
+    /**
+     * Compresses responses for clients that ask for it with `Accept-Encoding`.
+     * `true` uses the defaults: Brotli, gzip and deflate for bodies of 1 KB
+     * and more.
+     *
+     * @default false
+     */
+    compression?: boolean | CompressionOptions;
 
     /**
      * OpenTelemetry instrumentation, provided by `@vercube/telemetry`.

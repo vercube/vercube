@@ -1,4 +1,6 @@
 import { scanDir as scanDirCore, scanFiles as scanFilesCore, GLOB_SCAN_PATTERN } from '@vercube/scan';
+import { isAbsolute, relative } from 'pathe';
+import { escapePath } from 'tinyglobby';
 import type { FileInfo } from '@vercube/scan';
 import type { Nitro } from 'nitro/types';
 
@@ -30,4 +32,25 @@ export async function scanFiles(nitro: Nitro, name: string): Promise<FileInfo[]>
  */
 export async function scanDir(nitro: Nitro, dir: string, name: string): Promise<FileInfo[]> {
   return scanDirCore(dir, name, nitro.logger);
+}
+
+/**
+ * The patterns that keep Nitro away from the given files.
+ *
+ * Nitro globs each scan directory with that directory as the `cwd`, so the
+ * pattern of a file is its path relative to the scan directory it lives in,
+ * whatever the server directory is called. The path is escaped, as Nitro reads
+ * the list as globs and `(admin)` or `[id]` in a name would match other files.
+ *
+ * @param nitro - The nitro instance (provides `options.scanDirs`).
+ * @param files - The files Vercube handles itself.
+ * @returns The ignore patterns, one per scan directory that holds the file.
+ */
+export function ignorePatterns(nitro: Nitro, files: Pick<FileInfo, 'fullPath'>[]): string[] {
+  return files.flatMap(({ fullPath }) =>
+    nitro.options.scanDirs
+      .map((dir) => relative(dir, fullPath))
+      .filter((path) => path && path !== '..' && !path.startsWith('../') && !isAbsolute(path))
+      .map((path) => escapePath(path)),
+  );
 }

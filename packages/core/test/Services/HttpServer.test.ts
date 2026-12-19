@@ -59,6 +59,8 @@ describe('HttpServer', () => {
     };
     mockStaticRequestHandler = {
       handleRequest: vi.fn(),
+      handles: vi.fn(() => true),
+      setPrecompressed: vi.fn(),
     };
     mockRouter = {
       match: vi.fn(),
@@ -99,6 +101,49 @@ describe('HttpServer', () => {
         manual: true,
       });
       expect((httpServer as any).fServer).toBeDefined();
+    });
+
+    it('should leave the signals to srvx while the application does not handle them', async () => {
+      await httpServer.initialize(config);
+
+      expect(vi.mocked(srvx.serve).mock.calls[0]![0]).not.toHaveProperty('gracefulShutdown');
+    });
+
+    it.each([
+      ['health is on', { health: true }],
+      ['shutdown.handleSignals is true', { shutdown: { handleSignals: true } }],
+      ['shutdown.handleSignals names the signals', { shutdown: { handleSignals: ['SIGTERM'] } }],
+    ] as [string, ConfigTypes.Config][])('should turn off the signal listeners of srvx when %s', async (_name, extra) => {
+      await httpServer.initialize({ ...config, ...extra });
+
+      // srvx would close the port on the first signal, before the drain delay
+      expect(vi.mocked(srvx.serve).mock.calls[0]![0]).toHaveProperty('gracefulShutdown', false);
+    });
+
+    it('should keep the signal listeners of srvx for an empty list of signals', async () => {
+      await httpServer.initialize({ ...config, shutdown: { handleSignals: [] } });
+
+      // nobody else would listen: a signal has to close the server at least
+      expect(vi.mocked(srvx.serve).mock.calls[0]![0]).not.toHaveProperty('gracefulShutdown');
+    });
+
+    it('should keep the signal listeners of srvx in the vercube dev worker', async () => {
+      vi.stubEnv('VERCUBE_DEV_SERVER', '1');
+
+      try {
+        await httpServer.initialize({ ...config, health: true });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      // they close the port at once, so a connection a browser keeps open does not hold a reload
+      expect(vi.mocked(srvx.serve).mock.calls[0]![0]).not.toHaveProperty('gracefulShutdown');
+    });
+
+    it('should keep the signal listeners of srvx when health is on and the application opted out of handling signals', async () => {
+      await httpServer.initialize({ ...config, health: true, shutdown: { handleSignals: false } });
+
+      expect(vi.mocked(srvx.serve).mock.calls[0]![0]).not.toHaveProperty('gracefulShutdown');
     });
 
     it('should initialize the server with default config when server config is missing', async () => {

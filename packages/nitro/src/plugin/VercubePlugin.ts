@@ -60,6 +60,12 @@ export function vercubeNitro(options?: PluginOptions): NitroModule {
       // fails the build on an invalid option, not the first request
       const health = resolveNitroHealth(options?.health);
 
+      // Nitro builds with `tsconfig: false`, so Rolldown never reads
+      // `experimentalDecorators` and leaves `@Get()` and `@Param()` in the
+      // output as they were written, which does not parse. The transform is
+      // told here. What the application sets itself comes first.
+      nitro.options.rolldownConfig = defu(nitro.options.rolldownConfig, { transform: { decorator: { legacy: true } } });
+
       // setup hooks
       setupHooks(nitro, options);
 

@@ -2,7 +2,11 @@ import { describe, test } from 'vitest';
 import { createTestApp } from '../Utils/App.mock';
 import type { App } from '@vercube/core';
 
-const app: App = await createTestApp();
+// Without request logging, like the other benches: with it every request
+// writes a wide event to the console, and that I/O makes the result move by 10
+// to 20% between runs of the same code. The default configuration is measured
+// on real sockets by `pnpm bench:ladder`.
+const app: App = await createTestApp({ cfg: { requestLogging: false, requestContext: false }, configFile: false });
 
 // This bench should simulate a 404 request when no route is found
 describe('[Bench] Application', () => {
@@ -109,36 +113,12 @@ describe('[Bench] Application', () => {
     });
   });
 
-  describe('[TRACE] methods', () => {
-    test('Fetch TRACE', async ({ bench }) => {
-      await bench('Fetch TRACE', async () => {
-        await app.fetch(
-          new Request('http://localhost/mock/trace', {
-            method: 'TRACE',
-          }),
-        );
-      }).run();
-    });
-  });
-
   describe('[HEAD] methods', () => {
     test('Fetch HEAD', async ({ bench }) => {
       await bench('Fetch HEAD', async () => {
         await app.fetch(
           new Request('http://localhost/mock/head', {
             method: 'HEAD',
-          }),
-        );
-      }).run();
-    });
-  });
-
-  describe('[CONNECT] methods', () => {
-    test('Fetch CONNECT', async ({ bench }) => {
-      await bench('Fetch CONNECT', async () => {
-        await app.fetch(
-          new Request('http://localhost/mock/connect', {
-            method: 'CONNECT',
           }),
         );
       }).run();

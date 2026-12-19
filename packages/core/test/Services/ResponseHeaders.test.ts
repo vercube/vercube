@@ -1,7 +1,17 @@
 import { createServer } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BaseMiddleware, Controller, createApp, Get, Middleware, Response as Res, SetHeader, UnauthorizedError } from '../../src';
+import {
+  BaseMiddleware,
+  Controller,
+  createApp,
+  ErrorHandlerProvider,
+  Get,
+  Middleware,
+  Response as Res,
+  SetHeader,
+  UnauthorizedError,
+} from '../../src';
 import type { App } from '../../src';
 import type { AddressInfo } from 'node:net';
 
@@ -103,6 +113,46 @@ class HeadersController {
   }
 }
 
+class GuardMiddleware extends BaseMiddleware {
+  public override onRequest(): void {
+    throw new UnauthorizedError('nope');
+  }
+}
+
+class PassMiddleware extends BaseMiddleware {
+  public override onRequest(): void {}
+}
+
+class LateGuardMiddleware extends BaseMiddleware {
+  public override onRequest(_request: Request, response: Response): void {
+    response.headers.set('x-request-seen', 'yes');
+
+    throw new UnauthorizedError('nope');
+  }
+}
+
+@Controller('/guarded')
+class GuardedController {
+  @Get('/untouched')
+  @Middleware(GuardMiddleware)
+  public untouched(): unknown {
+    return { ok: true };
+  }
+
+  @Get('/touched')
+  @Middleware(LateGuardMiddleware)
+  public touched(): unknown {
+    return { ok: true };
+  }
+
+  @Get('/action')
+  @Middleware(PassMiddleware)
+  @SetHeader('x-set-header', 'yes')
+  public action(): unknown {
+    throw new UnauthorizedError('nope');
+  }
+}
+
 @Controller('/denied')
 @Middleware(CorsMiddleware)
 @Middleware(DenyMiddleware)
@@ -124,6 +174,7 @@ describe('Headers of handler-built responses', () => {
       setup: (instance) => {
         instance.container.bind(HeadersController);
         instance.container.bind(DeniedController);
+        instance.container.bind(GuardedController);
       },
     });
   });
@@ -238,6 +289,47 @@ describe('Headers of handler-built responses', () => {
     expect(response.headers.get('access-control-allow-origin')).toBe('*');
     expect(response.headers.getSetCookie()).toEqual(['session=abc', 'csrf=xyz']);
     expect(response.headers.get('content-type')).not.toBe('application/pdf');
+  });
+
+  it('should answer an error with its own headers when nothing touched the response', async () => {
+    const response = await fetch('/untouched', '/guarded');
+
+    expect(response.status).toBe(401);
+    expect([...response.headers]).toEqual([['content-type', 'application/json']]);
+    expect(await response.json()).toMatchObject({ status: 401, message: 'nope' });
+  });
+
+  it('should keep a header a middleware set before it failed', async () => {
+    const response = await fetch('/touched', '/guarded');
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('x-request-seen')).toBe('yes');
+  });
+
+  it('should keep the header of a static action when the handler fails', async () => {
+    const response = await fetch('/action', '/guarded');
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('x-set-header')).toBe('yes');
+  });
+
+  it('should drop the stale encoding of a fetched response an error handler answers with', async () => {
+    const proxying = await createApp({
+      cfg: { requestLogging: false, requestContext: false },
+      setup: (instance) => {
+        instance.container.bind(GuardedController);
+      },
+    });
+
+    proxying.container.bindMock(ErrorHandlerProvider, {
+      handleError: () => globalThis.fetch(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`),
+    });
+
+    const response = await proxying.fetch(new globalThis.Request('http://localhost/guarded/untouched'));
+
+    // the body arrives decoded, so it must not claim to be gzip
+    expect(response.headers.get('content-encoding')).toBeNull();
+    expect(await response.text()).toBe('proxied');
   });
 
   it('should copy middleware headers onto a response a middleware ended the request with', async () => {

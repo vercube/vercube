@@ -12,7 +12,7 @@ jobs:
   unit-test:
     uses: sxzz/workflows/.github/workflows/unit-test.yml@v1
     with:
-      os-matrix: '"ubuntu-slim"'
+      os-matrix: '"ubuntu-latest"'
       node-versions: '24'
       build-for-lint: true
       typecheck: pnpm test:tscheck

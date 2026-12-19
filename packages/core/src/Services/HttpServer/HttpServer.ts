@@ -1,9 +1,11 @@
 import { Container, Inject } from '@vercube/di';
+import { Logger } from '@vercube/logger';
 import { serve } from 'srvx';
 import { tryServeSpaIndex } from '../../Common/ServeStatic';
-import { MethodNotAllowedError } from '../../Errors/Http/MethodNotAllowedError';
-import { NotFoundError } from '../../Errors/Http/NotFoundError';
+import { CoreErrors } from '../../Errors/Catalog';
+import { ownsSignals } from '../../Utils/Health';
 import { getRequestPathname } from '../../Utils/Url';
+import { ResponseCompressor } from '../Compression/ResponseCompressor';
 import { ErrorHandlerProvider } from '../ErrorHandler/ErrorHandlerProvider';
 import { RequestHandler } from '../Router/RequestHandler';
 import { Router } from '../Router/Router';
@@ -97,6 +99,12 @@ export class HttpServer {
   private fTelemetry: TelemetryTypes.Hooks | null | undefined;
 
   /**
+   * Compresses responses, `null` while compression is off.
+   * @private
+   */
+  private fCompressor: ResponseCompressor | null = null;
+
+  /**
    * Whether the server is bound and accepting connections. False before
    * `listen()`, once `close()` began, and when the application is driven
    * through `app.fetch()` alone.
@@ -126,12 +134,39 @@ export class HttpServer {
   }
 
   /**
+   * Turns response compression off, whatever the configuration says. For a
+   * platform that compresses responses itself, or one that cannot carry a
+   * compressed body: the serverless adapters call it where that is the case.
+   *
+   * @returns {void}
+   */
+  public disableCompression(): void {
+    this.fCompressor = null;
+    this.gStaticRequestHandler.setPrecompressed(null);
+  }
+
+  /**
+   * The encodings responses are compressed with, most preferred first. Empty
+   * while compression is off.
+   *
+   * @returns {readonly ConfigTypes.CompressionEncoding[]} The encodings
+   */
+  public get compressionEncodings(): readonly ConfigTypes.CompressionEncoding[] {
+    return this.fCompressor?.encodings ?? [];
+  }
+
+  /**
    * Initializes the HTTP server and starts listening for requests
    *
    * @returns {Promise<void>} A promise that resolves when the server is ready
    */
   public async initialize(config: ConfigTypes.Config): Promise<void> {
     const { port, host, reusePort } = config.server ?? {};
+
+    const compressor = await ResponseCompressor.create(config.compression);
+
+    this.fCompressor = compressor;
+    this.gStaticRequestHandler.setPrecompressed(compressor?.precompressed ? (header) => compressor.accepted(header) : null);
 
     this.fServer = serve({
       bun: {
@@ -141,6 +176,7 @@ export class HttpServer {
       },
       deno: {
         onError: (error: unknown) => {
+          // bare-error: wraps a value that is not an error, thrown by the application
           const _error = error instanceof Error ? error : new Error(String(error));
           return this.gContainer.get(ErrorHandlerProvider).handleError(_error);
         },
@@ -154,6 +190,14 @@ export class HttpServer {
       fetch: this.handleRequest.bind(this),
       plugins: this.fPlugins,
       manual: true,
+      // srvx listens for SIGINT and SIGTERM itself and closes the port on the
+      // first one. When the application handles the signals, that would end
+      // the drain delay before it began: the port has to stay open while the
+      // load balancer still sends requests, and a server that no longer
+      // listens does not wait for its requests in flight either. srvx skips
+      // its listeners when CI or TEST is set, so only a deployed process ever
+      // saw this.
+      ...(ownsSignals(config) ? { gracefulShutdown: false } : {}),
     });
   }
 
@@ -167,6 +211,12 @@ export class HttpServer {
     await this.fServer.ready();
 
     this.fListening = true;
+
+    // A listening server stays around to write what it logged, so the logger
+    // may write once per turn of the event loop instead of once per request.
+    // Not done for an application driven through `app.fetch()` alone: a
+    // serverless platform may freeze the process the moment it has answered.
+    this.gContainer.getOptional(Logger)?.bufferOutput?.();
   }
 
   /**
@@ -207,6 +257,7 @@ export class HttpServer {
     } finally {
       clearTimeout(timer);
       clearInterval(sweep);
+      this.gContainer.getOptional(Logger)?.flush?.();
     }
   }
 
@@ -227,11 +278,20 @@ export class HttpServer {
    * @private
    */
   public handleRequest(request: Request): Response | Promise<Response> {
+    // read once: with compression off this comparison is all a request pays for it
+    const compressor = this.fCompressor;
+
     try {
       const route = this.gRouter.match(request.method, getRequestPathname(request));
 
       if (route) {
-        return this.gRequestHandler.handleRequest(request, route);
+        const response = this.gRequestHandler.handleRequest(request, route);
+
+        if (compressor === null || route.data.compression === false) {
+          return response;
+        }
+
+        return this.compressed(compressor.apply(request, response, route.data.compression));
       }
 
       // handle preflight request
@@ -241,15 +301,28 @@ export class HttpServer {
 
       // no route matched - static assets and the SPA fallback are the slow path
       const telemetry = this.telemetry;
+      const response =
+        telemetry === null
+          ? this.handleUnmatchedRequest(request)
+          : telemetry.server({ request, name: request.method }, () => this.handleUnmatchedRequest(request));
 
-      if (telemetry !== null) {
-        return telemetry.server({ request, name: request.method }, () => this.handleUnmatchedRequest(request));
-      }
-
-      return this.handleUnmatchedRequest(request);
+      return compressor === null ? response : this.compressed(compressor.apply(request, response));
     } catch (error) {
       return this.handleError(error);
     }
+  }
+
+  /**
+   * Hands a failure of the compressor to the error handler. Deciding about a
+   * body of unknown size means reading it, and a body that fails while it is
+   * read has to end as an error response like any other failure.
+   *
+   * @param {Response | Promise<Response>} response - What the compressor returned
+   * @returns {Response | Promise<Response>} The same, with a rejection turned into an error response
+   * @private
+   */
+  private compressed(response: Response | Promise<Response>): Response | Promise<Response> {
+    return response instanceof Response ? response : response.catch((error) => this.handleError(error));
   }
 
   /**
@@ -259,10 +332,16 @@ export class HttpServer {
    * through the global middlewares, like a routed request.
    *
    * @param {Request} request - The incoming HTTP request
-   * @returns {Promise<Response>} The HTTP response
+   * @returns {Response | Promise<Response>} The HTTP response, synchronous when no file can answer it
    * @private
    */
-  private handleUnmatchedRequest(request: Request): Promise<Response> {
+  private handleUnmatchedRequest(request: Request): Response | Promise<Response> {
+    // Nothing to look for on disk: the answer is a 404 or a 405, and it is
+    // known without awaiting anything.
+    if (this.fSpaPublicDir === undefined && !this.gStaticRequestHandler.handles(request)) {
+      return this.gRequestHandler.handleMiss(request, this.gRouter.allowedMethods(getRequestPathname(request)));
+    }
+
     return this.gRequestHandler.handleUnmatched(request, async (response) => {
       const staticResponse = await this.gStaticRequestHandler.handleRequest(request);
 
@@ -274,7 +353,7 @@ export class HttpServer {
 
       if (allowed.length > 0) {
         response.headers.set('allow', allowed.join(', '));
-        throw new MethodNotAllowedError('Method not allowed');
+        throw CoreErrors.METHOD_NOT_ALLOWED();
       }
 
       const spaResponse = await tryServeSpaIndex(request, this.fSpaPublicDir);
@@ -283,7 +362,7 @@ export class HttpServer {
         return spaResponse;
       }
 
-      throw new NotFoundError('Route not found');
+      throw CoreErrors.ROUTE_NOT_FOUND();
     });
   }
 
@@ -297,6 +376,7 @@ export class HttpServer {
   private handleError(error: unknown): Response | Promise<Response> {
     this.telemetry?.recordError(error);
 
+    // bare-error: wraps a value that is not an error, thrown by the application
     return this.gContainer.get(ErrorHandlerProvider).handleError(error instanceof Error ? error : new Error(String(error)));
   }
 

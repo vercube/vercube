@@ -74,7 +74,15 @@ export async function installOtlpLogs(
   const { createDrainPipeline, createOTLPDrain } = await import('@vercube/logger/otlp');
 
   const pipeline = createDrainPipeline<DrainContext>({ batch: { size: 50, intervalMs: 5000 } });
-  const drain = pipeline(createOTLPDrain(options.endpoint ? { endpoint: options.endpoint, headers: options.headers } : {}));
+  // Both said out loud: evlog 3 changes these defaults, and until they are set
+  // it warns about that on every start outside production.
+  const drain = pipeline(
+    createOTLPDrain({
+      ...(options.endpoint ? { endpoint: options.endpoint, headers: options.headers } : {}),
+      recordShape: 'json',
+      semanticConventions: false,
+    }),
+  );
 
   logger.addDrain(OTLP_LOGS_PLUGIN, drain);
 

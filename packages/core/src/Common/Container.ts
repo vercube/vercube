@@ -12,6 +12,7 @@ import { IntrospectionRegistry } from '../Services/Introspection/IntrospectionRe
 import { ConfigProvider } from '../Services/Introspection/Providers/ConfigProvider';
 import { ContainerProvider } from '../Services/Introspection/Providers/ContainerProvider';
 import { DiscoveryProvider } from '../Services/Introspection/Providers/DiscoveryProvider';
+import { HealthProvider } from '../Services/Introspection/Providers/HealthProvider';
 import { PluginsProvider } from '../Services/Introspection/Providers/PluginsProvider';
 import { RoutesProvider } from '../Services/Introspection/Providers/RoutesProvider';
 import { AppLifecycle } from '../Services/Lifecycle/AppLifecycle';
@@ -42,6 +43,7 @@ export function createContainer(config: ConfigTypes.Config): Container {
   container.bind(Logger, BaseLogger);
   container.get(Logger).configure({
     logLevel: config.logLevel ?? 'debug',
+    ...resolvePretty(config),
   });
 
   // bind default error provider
@@ -89,6 +91,15 @@ export function createContainer(config: ConfigTypes.Config): Container {
   configProvider.setConfig(config);
   introspection.register(configProvider);
 
+  // The lifecycle state, the registered checks and the last report. Describing
+  // never runs a check, and a state change is pushed to whoever listens.
+  container.bind(HealthProvider);
+
+  const healthProvider = container.get(HealthProvider);
+  healthProvider.setConfig(config);
+  introspection.register(healthProvider);
+  container.get(AppLifecycle).onChange(() => introspection.touch(healthProvider.id));
+
   // Only present when the project was built by @vercube/vite or scanned by
   // @vercube/scan; describes to null otherwise.
   introspection.register(new DiscoveryProvider(config.build?.root));
@@ -115,4 +126,21 @@ export function createContainer(config: ConfigTypes.Config): Container {
   }
 
   return container;
+}
+
+/**
+ * Decides whether logs are pretty-printed from the application's own mode.
+ *
+ * Left to itself the logger looks at `NODE_ENV`, so an application configured
+ * with `production: true` but started without it pretty-printed every request.
+ *
+ * @param {ConfigTypes.Config} config - The application config
+ * @returns {{ pretty?: boolean }} The option, empty when the config does not say
+ */
+function resolvePretty(config: ConfigTypes.Config): { pretty?: boolean } {
+  if (config.production === true) {
+    return { pretty: false };
+  }
+
+  return typeof config.dev === 'boolean' ? { pretty: config.dev } : {};
 }

@@ -1,5 +1,6 @@
 import { drainPlugin, enricherPlugin, initLogger, log } from 'evlog';
 import { Logger } from '../Common/Logger';
+import { BufferedOutput } from './BufferedOutput';
 import type { LoggerTypes } from '../Types/LoggerTypes';
 import type { EvlogPlugin } from 'evlog';
 
@@ -134,13 +135,54 @@ export class BaseLogger extends Logger {
    * @private
    */
   private apply(): void {
-    const { logLevel, plugins, ...config } = this.fOptions;
+    const { logLevel, plugins, buffered, ...config } = this.fOptions;
+    const registered = plugins ? [...plugins, ...this.fPlugins] : this.fPlugins;
+
+    if (buffering && buffered !== false && writesStructuredOutput(config)) {
+      // evlog stops writing to the console and the output plugin, registered
+      // last so every other plugin has seen the event, writes instead
+      initLogger({
+        ...config,
+        minLevel: logLevel ?? config.minLevel,
+        silent: true,
+        plugins: [...registered, outputPlugin()],
+      });
+
+      return;
+    }
 
     initLogger({
       ...config,
       minLevel: logLevel ?? config.minLevel,
-      plugins: plugins ? [...plugins, ...this.fPlugins] : this.fPlugins,
+      plugins: registered,
     });
+  }
+
+  /**
+   * Collects structured console output and writes it once per turn of the
+   * event loop. Pretty output, and output evlog was told not to write, is left
+   * alone.
+   *
+   * evlog keeps one configuration per process, so this applies to every logger
+   * in it.
+   *
+   * @param enabled - False to go back to one write per event
+   */
+  public override bufferOutput(enabled: boolean = true): void {
+    buffering = enabled && BufferedOutput.supported();
+
+    if (!buffering) {
+      output.flush();
+    }
+
+    this.apply();
+  }
+
+  /**
+   * Writes the output collected so far.
+   */
+  public override flush(): void {
+    output.flush();
   }
 
   /**
@@ -280,10 +322,52 @@ export class BaseLogger extends Logger {
   }
 }
 
-const MAX_CAUSE_DEPTH = 5;
+/** Whether console output is collected, see {@link BaseLogger.bufferOutput}. */
+let buffering = false;
+
+/** The collected output of this process. */
+const output = new BufferedOutput();
+
+/** Created on first use, see {@link outputPlugin}. */
+let plugin: EvlogPlugin | undefined;
 
 /**
- * Serializes an error with its own enumerable fields and `cause` chain (depth capped, cycle safe).
+ * The plugin that writes every event evlog would have written to the console
+ * through {@link output}.
+ *
+ * @returns The plugin
+ */
+function outputPlugin(): EvlogPlugin {
+  plugin ??= drainPlugin('vercube:buffered-output', ({ event }) => {
+    output.write(event.level, JSON.stringify(event));
+  });
+
+  return plugin;
+}
+
+/**
+ * Whether evlog, configured this way, writes one JSON line per event to the
+ * console: the only output worth collecting. Pretty output is for a person at
+ * a terminal, and `silent` or `stringify: false` were asked for on purpose.
+ *
+ * @param config - The evlog configuration
+ * @returns True when the output is structured lines
+ */
+function writesStructuredOutput(config: LoggerTypes.Options): boolean {
+  // evlog's own default: pretty unless NODE_ENV says production
+  const pretty = config.pretty ?? (typeof process === 'undefined' || process.env.NODE_ENV !== 'production');
+
+  return !pretty && config.silent !== true && config.stringify !== false && config.enabled !== false;
+}
+
+const MAX_CAUSE_DEPTH = 5;
+
+/** The fields evlog reads off a structured error: its code, status, and why / fix / link guidance. */
+const GUIDANCE_FIELDS = ['code', 'status', 'why', 'fix', 'link', 'internal'] as const;
+
+/**
+ * Serializes an error with its own enumerable fields, its guidance (`code`, `why`, `fix`, `link`,
+ * `internal`) and `cause` chain (depth capped, cycle safe).
  * @param err - The error to serialize
  * @param depth - Current cause depth
  * @param seen - Errors already visited
@@ -294,6 +378,17 @@ function serializeError(err: Error, depth = 0, seen: Set<unknown> = new Set()): 
   out.name = err.name;
   out.message = err.message;
   out.stack = err.stack;
+
+  // What an error says about itself beyond the message. Framework errors keep
+  // these off the enumerable surface so an HTTP error body does not carry
+  // them, which is why the spread above does not find them.
+  for (const field of GUIDANCE_FIELDS) {
+    const value = (err as unknown as Record<string, unknown>)[field];
+
+    if (value !== undefined && out[field] === undefined) {
+      out[field] = value;
+    }
+  }
 
   const cause = (err as { cause?: unknown }).cause;
   if (cause !== undefined) {

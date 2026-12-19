@@ -7,6 +7,7 @@ import {
   findControllers,
   generateRouteTypes,
   resolveControllers,
+  resolveTypegenOutput,
   TYPEGEN_HEADER,
   writeRouteTypes,
 } from '../src/Typegen';
@@ -386,6 +387,171 @@ describe('createRouteTypesWriter', () => {
       'Skipped GET /lib and 2 more routes: no source file found for LibController',
       'Skipped GET /other: no source file found for OtherController',
     ]);
+  });
+});
+
+describe('the module names of the route map', () => {
+  const routes: TypegenRoute[] = [
+    {
+      method: 'GET',
+      path: '/a',
+      controller: 'AController',
+      handler: 'a',
+      args: [],
+      throws: [
+        // implicit: the route table names the module
+        { name: 'BadRequestError', status: 400, module: '@vercube/core' },
+        // a built-in the controller file does not import
+        { name: 'NotFoundError', status: 404 },
+        // imported by the controller file, under the name it wrote
+        { name: 'ConflictError', status: 409 },
+        { name: 'TooManyRequestsError', status: 429, module: '@acme/rate-limit' },
+      ],
+    },
+  ];
+
+  /** Writes the route map of a project with the given dependencies and returns it. */
+  async function routeMap(dependencies: Record<string, string>, clientModule?: string): Promise<string> {
+    write('package.json', JSON.stringify({ dependencies }));
+    write('src/A.ts', `import { ConflictError } from '@vercube/core';\n@Controller('/a') export class AController {}`);
+
+    const outFile = join(root, '.vercube/routes.d.ts');
+
+    await createRouteTypesWriter({ root, outFile, clientModule })(routes);
+
+    return readFileSync(outFile, 'utf8');
+  }
+
+  it('imports from the scoped packages in a project that depends on them', async () => {
+    const code = await routeMap({ '@vercube/core': '1.6.0', '@vercube/client': '1.6.0' });
+
+    expect(code).toContain(`import type { RouteDef } from '@vercube/client';`);
+    expect(code).toContain(`import type { BadRequestError, ConflictError, NotFoundError } from '@vercube/core';`);
+    expect(code).not.toContain(`'vercube`);
+  });
+
+  it('imports from vercube in a project that depends on it and not on the scoped packages', async () => {
+    const code = await routeMap({ vercube: '1.6.0' });
+
+    expect(code).toContain(`import type { RouteDef } from 'vercube/client';`);
+    // the two modules typegen names itself: the implicit error and the built-in fallback
+    expect(code).toContain(`import type { BadRequestError, NotFoundError } from 'vercube/core';`);
+    // what the controller file wrote stays as written, and so does another package
+    expect(code).toContain(`import type { ConflictError } from '@vercube/core';`);
+    expect(code).toContain(`import type { TooManyRequestsError } from '@acme/rate-limit';`);
+  });
+
+  it('keeps the scoped name of each package the project lists next to vercube', async () => {
+    const code = await routeMap({ vercube: '1.6.0', '@vercube/client': '1.6.0' });
+
+    expect(code).toContain(`import type { RouteDef } from '@vercube/client';`);
+    expect(code).toContain(`import type { BadRequestError, NotFoundError } from 'vercube/core';`);
+  });
+
+  it('takes an explicit client module as given, whatever the project depends on', async () => {
+    expect(await routeMap({ vercube: '1.6.0' }, '@vercube/client')).toContain(`import type { RouteDef } from '@vercube/client';`);
+    expect(await routeMap({ '@vercube/client': '1.6.0' }, '@acme/api-client')).toContain(
+      `import type { RouteDef } from '@acme/api-client';`,
+    );
+  });
+
+  it('keeps every name when generateRouteTypes is given no project', async () => {
+    write('src/A.ts', `@Controller('/a') export class AController {}`);
+
+    const { code } = generateRouteTypes({
+      routes,
+      controllers: await findControllers(root),
+      outFile: join(root, '.vercube/routes.d.ts'),
+    });
+
+    expect(code).toContain(`import type { RouteDef } from '@vercube/client';`);
+    expect(code).toContain(`import type { BadRequestError, NotFoundError } from '@vercube/core';`);
+  });
+});
+
+describe('resolveTypegenOutput', () => {
+  const output = (): string => join(root, '.vercube/routes.d.ts');
+
+  it('is off by default in a project without the client, in dev and at build', () => {
+    write('package.json', JSON.stringify({ dependencies: { '@vercube/core': '1.6.0' } }));
+
+    expect(resolveTypegenOutput(root, undefined, 'dev')).toBeNull();
+    expect(resolveTypegenOutput(root, undefined, 'build')).toBeNull();
+    // asked for by name
+    expect(resolveTypegenOutput(root, undefined, 'command')).toBe(output());
+  });
+
+  it('is on by default in a project that lists @vercube/client, in dev and at build', () => {
+    write('package.json', JSON.stringify({ devDependencies: { '@vercube/client': '1.6.0' } }));
+
+    expect(resolveTypegenOutput(root, undefined, 'dev')).toBe(output());
+    expect(resolveTypegenOutput(root, undefined, 'build')).toBe(output());
+  });
+
+  describe('in a project that lists vercube, which brings the client', () => {
+    beforeEach(() => {
+      write('package.json', JSON.stringify({ dependencies: { vercube: '1.6.0' } }));
+    });
+
+    it('is on by default in dev, where the application runs anyway', () => {
+      expect(resolveTypegenOutput(root, undefined, 'dev')).toBe(output());
+    });
+
+    it('is off by default at build, where writing the map means running the application', () => {
+      // on, before: every project on vercube had its code executed by `vite build`
+      expect(resolveTypegenOutput(root, undefined, 'build')).toBeNull();
+    });
+
+    it('is on at build once the project asks for it: the option, the command, or the client itself', () => {
+      expect(resolveTypegenOutput(root, true, 'build')).toBe(output());
+      expect(resolveTypegenOutput(root, { output: 'web/api.d.ts' }, 'build')).toBe(join(root, 'web/api.d.ts'));
+      expect(resolveTypegenOutput(root, undefined, 'command')).toBe(output());
+
+      write('package.json', JSON.stringify({ dependencies: { vercube: '1.6.0', '@vercube/client': '1.6.0' } }));
+
+      expect(resolveTypegenOutput(root, undefined, 'build')).toBe(output());
+    });
+
+    it('is off everywhere with typegen: false', () => {
+      expect(resolveTypegenOutput(root, false, 'dev')).toBeNull();
+      expect(resolveTypegenOutput(root, false, 'build')).toBeNull();
+      expect(resolveTypegenOutput(root, false, 'command')).toBeNull();
+    });
+  });
+
+  it('goes by the package.json that brings the framework, for an application below a workspace root', () => {
+    write('package.json', JSON.stringify({ private: true, dependencies: { vercube: '1.6.0' } }));
+    write('apps/api/package.json', JSON.stringify({ name: 'api' }));
+
+    const app = join(root, 'apps/api');
+
+    expect(resolveTypegenOutput(app, undefined, 'dev')).toBe(join(app, '.vercube/routes.d.ts'));
+    expect(resolveTypegenOutput(app, undefined, 'build')).toBeNull();
+  });
+
+  it('is on for an application that lists the client itself, whatever the workspace root lists', () => {
+    // read from the root alone, the listing of the application was ignored and its map went stale
+    write('package.json', JSON.stringify({ private: true, dependencies: { '@vercube/core': '1.6.0' } }));
+    write('apps/api/package.json', JSON.stringify({ name: 'api', dependencies: { '@vercube/client': '1.6.0' } }));
+
+    const app = join(root, 'apps/api');
+
+    expect(resolveTypegenOutput(app, undefined, 'dev')).toBe(join(app, '.vercube/routes.d.ts'));
+    expect(resolveTypegenOutput(app, undefined, 'build')).toBe(join(app, '.vercube/routes.d.ts'));
+  });
+
+  it('is off for an application whose workspace root lists the client and which does not', () => {
+    // the root asked for nothing on behalf of every application below it: a build must not start them all
+    write(
+      'package.json',
+      JSON.stringify({ private: true, dependencies: { '@vercube/core': '1.6.0', '@vercube/client': '1.6.0' } }),
+    );
+    write('apps/api/package.json', JSON.stringify({ name: 'api' }));
+
+    const app = join(root, 'apps/api');
+
+    expect(resolveTypegenOutput(app, undefined, 'dev')).toBeNull();
+    expect(resolveTypegenOutput(app, undefined, 'build')).toBeNull();
   });
 });
 
