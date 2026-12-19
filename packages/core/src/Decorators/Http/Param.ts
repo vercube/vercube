@@ -1,5 +1,4 @@
-import { BaseDecorator, createDecorator, Inject } from '@vercube/di';
-import { MetadataResolver } from '../../Services/Metadata/MetadataResolver';
+import { BaseDecorator, createDecorator } from '@vercube/di';
 import { initializeMetadata, initializeMetadataMethod, setMetadataArg } from '../../Utils/Utils';
 import type { MetadataTypes } from '../../Types/MetadataTypes';
 import type { ValidationTypes } from '../../Types/ValidationTypes';
@@ -20,9 +19,6 @@ interface ParamDecoratorOptions {
  * @extends {BaseDecorator<ParamDecoratorOptions>}
  */
 class ParamDecorator extends BaseDecorator<ParamDecoratorOptions, MetadataTypes.Metadata> {
-  @Inject(MetadataResolver)
-  private gMetadataResolver!: MetadataResolver;
-
   /**
    * Called when the decorator is created.
    *

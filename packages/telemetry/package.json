@@ -69,9 +69,9 @@
   },
   "dependencies": {
     "@opentelemetry/api": "1.10.0",
-    "@opentelemetry/otlp-transformer": "0.302.0",
-    "@opentelemetry/resources": "3.1.2",
-    "@opentelemetry/sdk-metrics": "3.1.2",
+    "@opentelemetry/otlp-transformer": "0.303.0",
+    "@opentelemetry/resources": "3.2.0",
+    "@opentelemetry/sdk-metrics": "3.2.0",
     "@opentelemetry/sdk-trace-base": "2.12.1",
     "@opentelemetry/sdk-trace-node": "2.12.1",
     "@vercube/core": "workspace:*",
@@ -79,8 +79,8 @@
     "@vercube/logger": "workspace:*"
   },
   "peerDependencies": {
-    "@opentelemetry/exporter-metrics-otlp-http": "^0.300.0 || ^0.301.0 || ^0.302.0",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.300.0 || ^0.301.0 || ^0.302.0"
+    "@opentelemetry/exporter-metrics-otlp-http": "^0.300.0 || ^0.301.0 || ^0.302.0 || ^0.303.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.300.0 || ^0.301.0 || ^0.302.0 || ^0.303.0"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/exporter-metrics-otlp-http": {
@@ -94,7 +94,7 @@
     "access": "public"
   },
   "devDependencies": {
-    "@opentelemetry/exporter-metrics-otlp-http": "0.302.0",
-    "@opentelemetry/exporter-trace-otlp-http": "0.302.0"
+    "@opentelemetry/exporter-metrics-otlp-http": "0.303.0",
+    "@opentelemetry/exporter-trace-otlp-http": "0.303.0"
   }
 }

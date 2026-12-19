@@ -47,7 +47,7 @@
   },
   "devDependencies": {
     "@vercube/core": "workspace:*",
-    "vite": "^8.4.2"
+    "vite": "^8.4.4"
   },
   "publishConfig": {
     "access": "public"

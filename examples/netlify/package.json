@@ -21,7 +21,7 @@
     "@vercube/serverless": "workspace:*"
   },
   "devDependencies": {
-    "@netlify/functions": "6.2.0",
-    "netlify-cli": "27.29.0"
+    "@netlify/functions": "7.1.1",
+    "netlify-cli": "27.31.0"
   }
 }

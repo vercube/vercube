@@ -41,7 +41,7 @@
   ],
   "dependencies": {
     "@vercube/di": "workspace:*",
-    "evlog": "^2.40.1"
+    "evlog": "^2.41.0"
   },
   "publishConfig": {
     "access": "public"
