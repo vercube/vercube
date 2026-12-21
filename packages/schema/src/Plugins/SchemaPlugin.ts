@@ -2,7 +2,7 @@ import { BasePlugin, IntrospectionRegistry, MetadataResolver } from '@vercube/co
 import { Logger } from '@vercube/logger';
 import { defu } from 'defu';
 import { DEFAULT_SCHEMA_PATH, DEFAULT_SCHEMA_PLUGIN_OPTIONS } from '../Constants/SchemaDefaults';
-import { SchemaController } from '../Controllers/SchameController';
+import { SchemaController } from '../Controllers/SchemaController';
 import { SchemaRegistry } from '../Services/SchemaRegistry';
 import { $SchemaPluginOptions } from '../Symbols/SchemaSymbols';
 import type { SchemaPluginOptions, SchemaResolvedOptions } from '../Types/SchemaPluginOptions';
