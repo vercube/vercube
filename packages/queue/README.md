@@ -41,6 +41,8 @@ pnpm add amqplib          # RabbitMQ
 pnpm add kafkajs          # Kafka
 ```
 
+With pnpm, adding `bullmq` ends with `ERR_PNPM_IGNORED_BUILDS` for `msgpackr-extract`. The packages are installed; add `allowBuilds: { msgpackr-extract: true }` to `pnpm-workspace.yaml` to approve its install script, or let `vercube add queue` write it.
+
 ## 📖 Usage
 
 ```ts
