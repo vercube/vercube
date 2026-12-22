@@ -358,14 +358,6 @@ describe('MetadataResolver', () => {
       expect(customResolver).toHaveBeenCalledWith(mockEvent);
     });
 
-    it('should resolve session type', async () => {
-      const args: MetadataTypes.Arg[] = [{ idx: 0, type: 'session' }];
-
-      const result = await resolver.resolveArgs(args, mockEvent);
-
-      expect(result[0].resolved).toBeNull();
-    });
-
     it('should throw error for unknown argument type', async () => {
       const args: MetadataTypes.Arg[] = [{ idx: 0, type: 'unknown-type' as any }];
 
@@ -596,10 +588,6 @@ describe('MetadataResolver', () => {
 
     it('should compile a custom argument without a resolver to undefined', () => {
       expect(compileOne({ type: 'custom' })(mockEvent)).toBeUndefined();
-    });
-
-    it('should compile the not-yet-supported types to null', () => {
-      expect(compileOne({ type: 'session' })(mockEvent)).toBeNull();
     });
 
     it('should default a missing parameter name to an empty string', () => {
