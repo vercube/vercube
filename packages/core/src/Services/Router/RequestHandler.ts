@@ -1256,7 +1256,7 @@ export class RequestHandler {
     }
 
     if (handlerResponse instanceof Response) {
-      return handlerResponse;
+      return dropDecodedEncoding(handlerResponse);
     }
 
     // `JSON.stringify(undefined)` is not JSON, so a void handler answers 204
@@ -1288,7 +1288,12 @@ export class RequestHandler {
     this.telemetry?.recordError(error);
 
     this.fErrorHandler ??= this.gContainer.get(ErrorHandlerProvider);
-    return this.fErrorHandler.handleError(error as Error);
+
+    // An error handler may answer with a response it fetched, on a route of
+    // any kind, and a simple route sends what it gets from here as it is.
+    const response = this.fErrorHandler.handleError(error as Error);
+
+    return response instanceof Promise ? response.then(dropDecodedEncoding) : dropDecodedEncoding(response);
   }
 
   /**
@@ -1720,11 +1725,14 @@ function isUntouched(response: Response): response is Response & PendingResponse
 }
 
 /**
- * Whether a response came from `fetch()`, where the runtime says so through
- * its `type`: Node and Deno do, Bun does not. The same test the merge uses to
- * decide about its cleanup. One built with the framework's own response class
- * on Node did not, and is not asked: reading `type` there makes it build the
- * native response it exists to avoid.
+ * Whether a response came from `fetch()`. The runtime says so through its
+ * `type`, and through its `url`, which only a fetched response has: one built
+ * with `new Response()`, `Response.json()` or `Response.redirect()` has an
+ * empty one. Node, Deno and Bun 1.5 set both; Bun before that left the type at
+ * `default`. The same test the merge uses to decide about its cleanup. One
+ * built with the framework's own response class on Node did not come from
+ * `fetch()`, and is not asked: reading `type` there makes it build the native
+ * response it exists to avoid.
  *
  * @param {Response} response - The response
  * @returns {boolean} True for a fetched response
@@ -1737,7 +1745,36 @@ function isFetched(response: Response): boolean {
     return false;
   }
 
-  return response.type === 'basic' || response.type === 'cors';
+  return response.type === 'basic' || response.type === 'cors' || response.url !== '';
+}
+
+/**
+ * Makes a response from `fetch()` safe to send on.
+ *
+ * The runtime decoded its body, but the response still carries the
+ * `Content-Encoding` and `Content-Length` of the original one. Sent as it is,
+ * the client would try to decode the body again and read past its end. The
+ * same body is wrapped in a new response without the two headers; any other
+ * response is returned as it is.
+ *
+ * @param {Response} response - The response a handler or an error handler returned
+ * @returns {Response} The response, or a copy of a fetched one without the stale headers
+ */
+function dropDecodedEncoding(response: Response): Response {
+  if (!isFetched(response) || !response.headers.has('content-encoding')) {
+    return response;
+  }
+
+  const headers = new Headers(response.headers);
+
+  headers.delete('content-encoding');
+  headers.delete('content-length');
+
+  return new FastResponse(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 /**
@@ -1952,7 +1989,7 @@ function mergeResponseHeaders(target: Response, source: Response, ownsBody: bool
   // A response from `fetch()` carries an already decoded body, but still the
   // encoding and length of the original one - sent as is, the client would
   // try to decode it again.
-  const fetched = target.type === 'basic' || target.type === 'cors';
+  const fetched = isFetched(target);
   const decoded = fetched && target.headers.has('content-encoding');
 
   if (additions.length === 0 && cookies.length === 0 && !decoded) {
