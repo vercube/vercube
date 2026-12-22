@@ -36,9 +36,9 @@ export class RateLimitMiddleware extends BaseMiddleware<RateLimitTypes.DeclaredO
    * Counts the request and rejects it when the client is over the limit.
    *
    * @param {Request} request - The request
-   * @param {Response} response - The response being built, the headers of a 429 are set on it
+   * @param {Response} response - The response being built, which the `RateLimit-*` headers and the `Retry-After` of a 429 are set on
    * @param {MiddlewareOptions} args - The route's declaration
-   * @returns {Promise<ResponseInit | void>} The `RateLimit-*` headers of an allowed request
+   * @returns {Promise<void>} Nothing: the `RateLimit-*` headers are set on `response`
    * @throws {TooManyRequestsError} When the client is over the limit
    * @throws {ServiceUnavailableError} When the storage fails and `onStorageError` is `deny`
    */
@@ -46,7 +46,7 @@ export class RateLimitMiddleware extends BaseMiddleware<RateLimitTypes.DeclaredO
     request: Request,
     response: Response,
     args: MiddlewareOptions<RateLimitTypes.DeclaredOptions>,
-  ): Promise<ResponseInit | void> {
+  ): Promise<void> {
     // a CORS preflight is answered by the browser's behalf, it never counts
     if (request.method === 'OPTIONS' && request.headers.has('access-control-request-method')) {
       return;
@@ -79,21 +79,18 @@ export class RateLimitMiddleware extends BaseMiddleware<RateLimitTypes.DeclaredO
     }
 
     const reset = Math.max(1, Math.ceil((result.resetAt - now) / 1000));
-    const headers: Record<string, string> = options.headers
-      ? {
-          'ratelimit-limit': String(result.limit),
-          'ratelimit-remaining': String(result.remaining),
-          'ratelimit-reset': String(reset),
-        }
-      : {};
+
+    // Set on the response being built, not returned as an init: an init is
+    // merged into a copy of the response, which costs two `Headers` objects
+    // and a response per request, and an error response keeps what is set here.
+    if (options.headers) {
+      response.headers.set('ratelimit-limit', String(result.limit));
+      response.headers.set('ratelimit-remaining', String(result.remaining));
+      response.headers.set('ratelimit-reset', String(reset));
+    }
 
     if (!result.allowed) {
       countLimited(options.name);
-
-      // set on the response being built: the error response keeps its headers
-      for (const [name, value] of Object.entries(headers)) {
-        response.headers.set(name, value);
-      }
 
       // a sliding window can stay full past the reset, while the previous window still weighs in
       const retry = result.retryAt === undefined ? reset : Math.max(1, Math.ceil((result.retryAt - now) / 1000));
@@ -102,8 +99,6 @@ export class RateLimitMiddleware extends BaseMiddleware<RateLimitTypes.DeclaredO
 
       throw RateLimitErrors.LIMIT_EXCEEDED();
     }
-
-    return options.headers ? { headers } : undefined;
   }
 
   /**
