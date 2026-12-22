@@ -52,6 +52,11 @@ export namespace RouterTypes {
      * Absent for a route that follows the configuration.
      */
     cors?: ConfigTypes.CorsOptions | false;
+    /**
+     * False when the route opted out of the security headers, its own options
+     * when it set any. Absent for a route that follows the configuration.
+     */
+    securityHeaders?: ConfigTypes.SecurityHeadersOptions | false;
     args: MetadataTypes.Arg[];
     middlewares: {
       beforeMiddlewares: MiddlewareDefinition[];

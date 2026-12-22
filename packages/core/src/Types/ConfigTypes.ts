@@ -255,6 +255,82 @@ export namespace ConfigTypes {
   }
 
   /**
+   * Headers that tell a browser to be stricter with the responses of the
+   * application. Every option takes `false` to leave its header out.
+   */
+  export interface SecurityHeadersOptions {
+    /**
+     * `X-Content-Type-Options: nosniff`: the browser uses the declared
+     * `Content-Type` and does not guess another one from the body.
+     *
+     * @default true
+     */
+    contentTypeOptions?: boolean;
+
+    /**
+     * `X-Frame-Options`: whether a page may show a response in a frame.
+     * `'DENY'` for no page, `'SAMEORIGIN'` for pages of the same origin.
+     *
+     * @default 'DENY'
+     */
+    frameOptions?: 'DENY' | 'SAMEORIGIN' | false;
+
+    /**
+     * `Referrer-Policy`: how much of the address of a page is sent along with
+     * the requests it makes.
+     *
+     * @default 'no-referrer'
+     */
+    referrerPolicy?:
+      | 'no-referrer'
+      | 'no-referrer-when-downgrade'
+      | 'origin'
+      | 'origin-when-cross-origin'
+      | 'same-origin'
+      | 'strict-origin'
+      | 'strict-origin-when-cross-origin'
+      | 'unsafe-url'
+      | false;
+
+    /**
+     * `Cross-Origin-Resource-Policy`: which pages may embed a response with a
+     * tag such as `<img>` or `<script>`. It does not affect `fetch()` calls
+     * allowed by CORS. Set `'cross-origin'` for files other sites embed.
+     *
+     * @default 'same-origin'
+     */
+    crossOriginResourcePolicy?: 'same-origin' | 'same-site' | 'cross-origin' | false;
+
+    /**
+     * `Strict-Transport-Security`: the browser uses HTTPS for the host from
+     * now on. Sent only to a request that came over HTTPS, directly or
+     * through a proxy that says so in `X-Forwarded-Proto`.
+     *
+     * @default { maxAge: 15552000, includeSubDomains: true }
+     */
+    strictTransportSecurity?:
+      | {
+          /** Seconds the browser remembers it. @default 15552000 (180 days) */
+          maxAge?: number;
+          /** Whether it covers every subdomain. @default true */
+          includeSubDomains?: boolean;
+          /** Asks for the browsers' preload list; read hstspreload.org first. @default false */
+          preload?: boolean;
+        }
+      | false;
+
+    /**
+     * `Content-Security-Policy`, as the header text or by directive:
+     * `{ 'default-src': ["'none'"], 'frame-ancestors': "'none'" }`. A directive
+     * set to `true` is sent without sources, one set to `false` is left out.
+     * Not sent by default: a policy has to fit what the application serves.
+     *
+     * @default false
+     */
+    contentSecurityPolicy?: string | Record<string, string | string[] | boolean | undefined> | false;
+  }
+
+  /**
    * Graceful shutdown options, used by `app.close()`.
    */
   export interface ShutdownOptions {
@@ -391,6 +467,17 @@ export namespace ConfigTypes {
      * @default false
      */
     cors?: boolean | CorsOptions;
+
+    /**
+     * Adds security headers to every response, error responses and unmatched
+     * paths included. `true` sends `X-Content-Type-Options`, `X-Frame-Options`,
+     * `Referrer-Policy`, `Cross-Origin-Resource-Policy` and, over HTTPS,
+     * `Strict-Transport-Security`. A header the response already has is kept.
+     * A route changes it or opts out with `@SecurityHeaders()`.
+     *
+     * @default false
+     */
+    securityHeaders?: boolean | SecurityHeadersOptions;
 
     /**
      * OpenTelemetry instrumentation, provided by `@vercube/telemetry`.
