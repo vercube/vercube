@@ -23,7 +23,7 @@ export type ArgValidator = (
  * Argument types whose resolver may return a promise. Everything else is
  * resolved synchronously, which lets a route skip promises entirely.
  */
-const ASYNC_ARG_TYPES: ReadonlySet<string> = new Set(['body', 'multipart-form-data', 'session', 'custom']);
+const ASYNC_ARG_TYPES: ReadonlySet<string> = new Set(['body', 'multipart-form-data', 'custom']);
 
 /**
  * Argument types whose value is a credential. A validation issue of one of
@@ -197,10 +197,6 @@ export class MetadataResolver {
       case 'custom': {
         const resolver = arg.resolver;
         return (event) => resolver?.(event);
-      }
-      case 'session': {
-        // TODO: add support for session
-        return () => null;
       }
       default: {
         // Thrown when the route is registered rather than when it is called, so
