@@ -198,6 +198,63 @@ export namespace ConfigTypes {
   }
 
   /**
+   * Which origins a browser may call the application from. `'*'` is every
+   * origin. A string is one origin, written as the browser sends it: scheme,
+   * host and port, no path and no trailing slash (`https://app.example.com`).
+   * A `RegExp` is tested against the origin, an array allows any of its
+   * entries, and a function decides per request; it must answer without
+   * awaiting anything.
+   */
+  export type CorsOrigin = '*' | string | RegExp | (string | RegExp)[] | ((origin: string, request: Request) => boolean);
+
+  /**
+   * Cross-origin resource sharing: what the application tells a browser about
+   * calls from a page of another origin.
+   */
+  export interface CorsOptions {
+    /**
+     * The origins that may read responses.
+     *
+     * @default '*'
+     */
+    origin?: CorsOrigin;
+
+    /**
+     * The methods a preflight allows, as `Access-Control-Allow-Methods`.
+     *
+     * @default ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE']
+     */
+    methods?: string[];
+
+    /**
+     * The request headers a preflight allows, as `Access-Control-Allow-Headers`.
+     * Without it the preflight allows the headers it was asked about.
+     */
+    allowedHeaders?: string[];
+
+    /**
+     * The response headers a script may read besides the safe ones, as
+     * `Access-Control-Expose-Headers`.
+     */
+    exposedHeaders?: string[];
+
+    /**
+     * Whether the browser may send cookies and HTTP authentication, and show
+     * the response of a request that did. Cannot be combined with
+     * `origin: '*'`: browsers refuse that pair.
+     *
+     * @default false
+     */
+    credentials?: boolean;
+
+    /**
+     * How long a browser may reuse the answer of a preflight, in seconds, as
+     * `Access-Control-Max-Age`. Without it the browser uses its own default.
+     */
+    maxAge?: number;
+  }
+
+  /**
    * Graceful shutdown options, used by `app.close()`.
    */
   export interface ShutdownOptions {
@@ -325,6 +382,15 @@ export namespace ConfigTypes {
      * @default false
      */
     compression?: boolean | CompressionOptions;
+
+    /**
+     * Answers CORS preflights and adds the CORS headers to every response,
+     * error responses and unmatched paths included. `true` allows every origin
+     * without credentials. A route changes it or opts out with `@Cors()`.
+     *
+     * @default false
+     */
+    cors?: boolean | CorsOptions;
 
     /**
      * OpenTelemetry instrumentation, provided by `@vercube/telemetry`.

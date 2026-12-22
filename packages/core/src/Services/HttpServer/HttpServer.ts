@@ -6,6 +6,7 @@ import { CoreErrors } from '../../Errors/Catalog';
 import { ownsSignals } from '../../Utils/Health';
 import { getRequestPathname } from '../../Utils/Url';
 import { ResponseCompressor } from '../Compression/ResponseCompressor';
+import { ResponseCors } from '../Cors/ResponseCors';
 import { ErrorHandlerProvider } from '../ErrorHandler/ErrorHandlerProvider';
 import { RequestHandler } from '../Router/RequestHandler';
 import { Router } from '../Router/Router';
@@ -105,6 +106,19 @@ export class HttpServer {
   private fCompressor: ResponseCompressor | null = null;
 
   /**
+   * Answers preflights and adds the CORS headers, `null` while `cors` is off.
+   * @private
+   */
+  private fCors: ResponseCors | null = null;
+
+  /**
+   * The same for the routes that turn CORS on with `@Cors()` while `cors` is
+   * off: it has no policy of its own. Created with the first such request.
+   * @private
+   */
+  private fRouteCors: ResponseCors | undefined;
+
+  /**
    * Whether the server is bound and accepting connections. False before
    * `listen()`, once `close()` began, and when the application is driven
    * through `app.fetch()` alone.
@@ -166,6 +180,7 @@ export class HttpServer {
     const compressor = await ResponseCompressor.create(config.compression);
 
     this.fCompressor = compressor;
+    this.fCors = ResponseCors.create(config.cors);
     this.gStaticRequestHandler.setPrecompressed(compressor?.precompressed ? (header) => compressor.accepted(header) : null);
 
     this.fServer = serve({
@@ -278,38 +293,101 @@ export class HttpServer {
    * @private
    */
   public handleRequest(request: Request): Response | Promise<Response> {
-    // read once: with compression off this comparison is all a request pays for it
+    // read once: with compression and CORS off these comparisons are all a
+    // request pays for them
     const compressor = this.fCompressor;
+    const cors = this.fCors;
 
     try {
-      const route = this.gRouter.match(request.method, getRequestPathname(request));
+      const pathname = getRequestPathname(request);
+      const route = this.gRouter.match(request.method, pathname);
 
       if (route) {
-        const response = this.gRequestHandler.handleRequest(request, route);
+        const routeCors = route.data.cors;
+        let response = this.gRequestHandler.handleRequest(request, route);
 
-        if (compressor === null || route.data.compression === false) {
+        if (compressor !== null && route.data.compression !== false) {
+          response = this.compressed(compressor.apply(request, response, route.data.compression));
+        }
+
+        // off for the application, and the route did not turn it on
+        if (cors === null && !routeCors) {
           return response;
         }
 
-        return this.compressed(compressor.apply(request, response, route.data.compression));
+        return (cors ?? this.routeCors).apply(request, response, routeCors);
       }
 
       // handle preflight request
       if (request.method === 'OPTIONS') {
-        return this.gRequestHandler.handlePreflight(request);
+        return this.handleOptions(request, pathname);
       }
 
       // no route matched - static assets and the SPA fallback are the slow path
       const telemetry = this.telemetry;
-      const response =
+      let response =
         telemetry === null
           ? this.handleUnmatchedRequest(request)
           : telemetry.server({ request, name: request.method }, () => this.handleUnmatchedRequest(request));
 
-      return compressor === null ? response : this.compressed(compressor.apply(request, response));
+      if (compressor !== null) {
+        response = this.compressed(compressor.apply(request, response));
+      }
+
+      return cors === null ? response : cors.apply(request, response);
     } catch (error) {
-      return this.handleError(error);
+      const response = this.handleError(error);
+
+      return cors === null ? response : cors.apply(request, response);
     }
+  }
+
+  /**
+   * Answers an `OPTIONS` request no route is registered for.
+   *
+   * A CORS preflight asks about another request: the one with the method in
+   * `Access-Control-Request-Method`, to the same path. The route of that
+   * request decides, so its `@Cors()` applies to the preflight too. It is
+   * answered here, before any middleware runs: a preflight carries no
+   * credentials, and one that an authentication middleware turned away would
+   * fail every cross-origin call.
+   *
+   * Any other `OPTIONS` request, and a preflight while CORS is off, goes
+   * through the global middlewares as before.
+   *
+   * @param {Request} request - The incoming `OPTIONS` request
+   * @param {string} pathname - The path of the request
+   * @returns {Response | Promise<Response>} The HTTP response
+   * @private
+   */
+  private handleOptions(request: Request, pathname: string): Response | Promise<Response> {
+    const asked = request.headers.get('access-control-request-method');
+    const routeCors = asked === null ? undefined : this.gRouter.match(asked.toUpperCase(), pathname)?.data.cors;
+    const cors = routeCors ? (this.fCors ?? this.routeCors) : this.fCors;
+
+    if (cors === null) {
+      return this.gRequestHandler.handlePreflight(request);
+    }
+
+    const answer = cors.preflight(request, routeCors);
+
+    if (answer !== null) {
+      const telemetry = this.telemetry;
+
+      return telemetry === null ? answer : telemetry.server({ request, name: request.method }, () => answer);
+    }
+
+    return cors.apply(request, this.gRequestHandler.handlePreflight(request), routeCors);
+  }
+
+  /**
+   * The CORS handling of routes that turn it on while `cors` is off.
+   *
+   * @returns {ResponseCors} A handler without a policy of its own
+   * @private
+   */
+  private get routeCors(): ResponseCors {
+    return (this.fRouteCors ??= new ResponseCors());
   }
 
   /**

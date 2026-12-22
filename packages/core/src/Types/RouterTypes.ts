@@ -1,5 +1,6 @@
 import type { BaseMiddleware } from '../Services/Middleware/BaseMiddleware';
 import type { RouteInfo } from './CommonTypes';
+import type { ConfigTypes } from './ConfigTypes';
 import type { MetadataTypes } from './MetadataTypes';
 
 export namespace RouterTypes {
@@ -46,6 +47,11 @@ export namespace RouterTypes {
      * when it set any. Absent for a route that follows the configuration.
      */
     compression?: RouteCompression | false;
+    /**
+     * False when the route opted out of CORS, its own options when it set any.
+     * Absent for a route that follows the configuration.
+     */
+    cors?: ConfigTypes.CorsOptions | false;
     args: MetadataTypes.Arg[];
     middlewares: {
       beforeMiddlewares: MiddlewareDefinition[];

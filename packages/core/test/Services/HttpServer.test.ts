@@ -278,7 +278,8 @@ describe('HttpServer', () => {
 
     it('should handle request with found route', async () => {
       const request = new Request('http://localhost/test');
-      const mockRoute = { path: '/test', method: 'GET' };
+      // a matched route always carries the prepared handler as `data`
+      const mockRoute = { path: '/test', method: 'GET', data: {} };
       const expectedResponse = new Response('OK');
 
       mockRouter.match.mockReturnValue(mockRoute);
@@ -386,7 +387,7 @@ describe('HttpServer', () => {
       const optionsRequest = new Request('http://localhost/test', {
         method: 'OPTIONS',
       });
-      const mockRoute = { path: '/test', method: 'OPTIONS' };
+      const mockRoute = { path: '/test', method: 'OPTIONS', data: {} };
       const expectedResponse = new Response('OK');
 
       mockRouter.match.mockReturnValue(mockRoute);

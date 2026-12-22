@@ -55,6 +55,23 @@ describe('Flatten', () => {
   });
 
   describe('flattenConfig', () => {
+    it('should show a flag whatever it is called, and a pattern by its source', () => {
+      const entries = flattenConfig({
+        cors: { credentials: true, origin: ['https://app.example.com', /\.preview\.example\.com$/i] },
+        credentials: 'user:pass',
+        auth: { enabled: true },
+      });
+
+      expect(entries).toEqual([
+        // an object named like a credential is still withheld whole
+        { path: 'auth', value: '<redacted>', redacted: true },
+        { path: 'cors.credentials', value: 'true' },
+        { path: 'cors.origin.0', value: 'https://app.example.com' },
+        { path: 'cors.origin.1', value: String.raw`/\.preview\.example\.com$/i` },
+        { path: 'credentials', value: '<redacted>', redacted: true },
+      ]);
+    });
+
     it('should redact credential-looking leaves anywhere in the path', () => {
       const entries = flattenConfig({
         port: 3000,
