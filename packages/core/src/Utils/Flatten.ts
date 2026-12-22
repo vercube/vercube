@@ -114,12 +114,20 @@ export function flattenConfig(input: unknown): IntrospectionTypes.ConfigEntry[] 
    * @param depth remaining recursion budget
    */
   const walk = (value: unknown, path: string, depth: number): void => {
-    if (path && isSecret(path)) {
+    // A flag is never a credential, whatever it is called: `cors.credentials`
+    // says whether credentials are allowed, not what they are.
+    if (path && typeof value !== 'boolean' && isSecret(path)) {
       entries.push({ path, value: '<redacted>', redacted: true });
       return;
     }
 
     if (value === undefined) {
+      return;
+    }
+
+    // a pattern has no keys to walk, and its source is what was configured
+    if (value instanceof RegExp) {
+      entries.push({ path, value: String(value) });
       return;
     }
 

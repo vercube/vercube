@@ -149,6 +149,7 @@ export class App {
     await this.gHttpServer.initialize(this.fConfig);
 
     this.gRequestHandler.setBodyLimit(this.fConfig.server?.bodyLimit);
+    this.gRequestHandler.setCors(this.fConfig.cors);
 
     if (this.fConfig.server?.static) {
       this.gStaticRequestHandler.initialize(this.fConfig.server?.static);

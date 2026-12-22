@@ -1,5 +1,6 @@
 import { Container, Inject } from '@vercube/di';
 import { Logger } from '@vercube/logger';
+import { getRouteCors } from '../../Decorators/Http/Cors';
 import { CoreErrors } from '../../Errors/Catalog';
 import { FastResponse } from '../../Types/CommonTypes';
 import { getSetCookieName } from '../../Utils/Cookies';
@@ -9,6 +10,7 @@ import { rememberBody } from '../../Utils/KnownBody';
 import { isSameMiddleware, resolveSlots } from '../../Utils/MiddlewareUtils';
 import { getStreamGuessedType, getStreamType, markLiveStream } from '../../Utils/Stream';
 import { skipsGlobalMiddlewares } from '../../Utils/Utils';
+import { checkRouteCors } from '../Cors/ResponseCors';
 import { DefaultErrorHandlerProvider } from '../ErrorHandler/DefaultErrorHandlerProvider';
 import { ErrorHandlerProvider } from '../ErrorHandler/ErrorHandlerProvider';
 import { MetadataResolver } from '../Metadata/MetadataResolver';
@@ -17,6 +19,7 @@ import { TelemetryRegistry } from '../Telemetry/TelemetryRegistry';
 import { ValidationProvider } from '../Validation/ValidationProvider';
 import { RequestContext } from './RequestContext';
 import type { RouteInfo } from '../../Types/CommonTypes';
+import type { ConfigTypes } from '../../Types/ConfigTypes';
 import type { MetadataTypes } from '../../Types/MetadataTypes';
 import type { RouterTypes } from '../../Types/RouterTypes';
 import type { TelemetryTypes } from '../../Types/TelemetryTypes';
@@ -180,6 +183,19 @@ export class RequestHandler {
   /** Which of the three dispatch shapes this application needs. */
   private fMode: number = MODE_UNRESOLVED;
 
+  /** The `cors` setting of the application, which the options of a `@Cors()` are laid over. */
+  private fCors: boolean | ConfigTypes.CorsOptions | undefined;
+
+  /**
+   * Hands over the `cors` setting of the application, so the options a route
+   * declares with `@Cors()` are checked against it when the route is registered.
+   *
+   * @param {boolean | ConfigTypes.CorsOptions | undefined} setting - The `cors` setting of the configuration
+   */
+  public setCors(setting: boolean | ConfigTypes.CorsOptions | undefined): void {
+    this.fCors = setting;
+  }
+
   /**
    * Sets the maximum request body size read by `@Body()`.
    *
@@ -217,6 +233,12 @@ export class RequestHandler {
       controller: instance?.constructor?.name ?? 'Unknown',
       handler: propertyName,
     });
+
+    const cors = getRouteCors(prototype, propertyName);
+
+    if (cors) {
+      checkRouteCors(this.fCors, cors, `\`@Cors()\` on ${instance?.constructor?.name ?? 'Unknown'}.${propertyName}`);
+    }
 
     const args = method.args.length <= 1 ? method.args : [...method.args].sort((a, b) => a.idx - b.idx);
     // a copy, so actions another application registers later never reach this route
@@ -261,6 +283,9 @@ export class RequestHandler {
       // it is read straight off the request, which is cheaper still. Before
       // middlewares do not count: they are done by the time arguments resolve.
       compression: resolveRouteCompression(method.meta?.compression),
+      // An infrastructure controller does not follow the `cors` setting of the
+      // application either, unless it says so itself.
+      cors: cors ?? (skipsGlobalMiddlewares(prototype) ? false : undefined),
       cloneBody:
         !staticActions ||
         afterMiddlewares.some((definition) => readsBody(definition.middleware)) ||

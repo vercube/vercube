@@ -394,4 +394,26 @@ export const CoreErrors = defineErrorCatalog('VERCUBE_CORE', {
     fix: 'Set the option the message names, `health.timeout`, `health.cacheTtl` or the `timeout` of a check, to a number of milliseconds such as `5000`.',
     create: typeError,
   },
+
+  // CORS
+
+  CORS_WILDCARD_WITH_CREDENTIALS: {
+    message: ({ where }: { where: string }) => `${where} allows every origin together with credentials`,
+    why: "The CORS options have `credentials: true` while `origin` is `'*'`, which is also what it is when left out. Browsers refuse a response that says `Access-Control-Allow-Origin: *` and `Access-Control-Allow-Credentials: true`, so no page could read it.",
+    fix: "Name the origins that may send credentials, `origin: ['https://app.example.com']`, or remove `credentials: true`. To allow every origin with credentials on purpose, pass a function: `origin: () => true`.",
+    create: typeError,
+  },
+  CORS_ORIGIN_INVALID: {
+    message: ({ where, value }: { where: string; value: string }) => `${where} has an origin that no browser sends: "${value}"`,
+    why: 'An entry of `origin` is compared with the `Origin` header as it is, and a browser sends a scheme, a host and a port that is not the default one, with no path and no trailing slash. This entry is not written that way, so it would never match.',
+    fix: "Write the origin as `https://app.example.com` or `http://localhost:5173`. Use a `RegExp` to allow a family of origins, such as `/^https:\\/\\/.+\\.example\\.com$/`, and `'*'` for every origin.",
+    create: typeError,
+  },
+  CORS_MAX_AGE_INVALID: {
+    message: ({ where, value }: { where: string; value: string }) =>
+      `${where} has a maxAge that is not a number of seconds of at least 0: ${value}`,
+    why: '`maxAge` becomes the `Access-Control-Max-Age` header, the number of seconds a browser may reuse the answer of a preflight. It was set to something that is not a finite number, or to a negative one.',
+    fix: 'Set `maxAge` to a number of seconds such as `600`, or leave it out to let the browser use its own default.',
+    create: typeError,
+  },
 });
