@@ -1,6 +1,7 @@
 import { Container, Inject } from '@vercube/di';
 import { Logger } from '@vercube/logger';
 import { getRouteCors } from '../../Decorators/Http/Cors';
+import { getRouteSecurityHeaders } from '../../Decorators/Http/SecurityHeaders';
 import { CoreErrors } from '../../Errors/Catalog';
 import { FastResponse } from '../../Types/CommonTypes';
 import { getSetCookieName } from '../../Utils/Cookies';
@@ -15,6 +16,7 @@ import { DefaultErrorHandlerProvider } from '../ErrorHandler/DefaultErrorHandler
 import { ErrorHandlerProvider } from '../ErrorHandler/ErrorHandlerProvider';
 import { MetadataResolver } from '../Metadata/MetadataResolver';
 import { GlobalMiddlewareRegistry } from '../Middleware/GlobalMiddlewareRegistry';
+import { checkRouteSecurityHeaders } from '../SecurityHeaders/ResponseSecurityHeaders';
 import { TelemetryRegistry } from '../Telemetry/TelemetryRegistry';
 import { ValidationProvider } from '../Validation/ValidationProvider';
 import { RequestContext } from './RequestContext';
@@ -186,6 +188,9 @@ export class RequestHandler {
   /** The `cors` setting of the application, which the options of a `@Cors()` are laid over. */
   private fCors: boolean | ConfigTypes.CorsOptions | undefined;
 
+  /** The `securityHeaders` setting of the application, which the options of a `@SecurityHeaders()` are laid over. */
+  private fSecurityHeaders: boolean | ConfigTypes.SecurityHeadersOptions | undefined;
+
   /**
    * Hands over the `cors` setting of the application, so the options a route
    * declares with `@Cors()` are checked against it when the route is registered.
@@ -194,6 +199,17 @@ export class RequestHandler {
    */
   public setCors(setting: boolean | ConfigTypes.CorsOptions | undefined): void {
     this.fCors = setting;
+  }
+
+  /**
+   * Hands over the `securityHeaders` setting of the application, so the
+   * options a route declares with `@SecurityHeaders()` are checked against it
+   * when the route is registered.
+   *
+   * @param {boolean | ConfigTypes.SecurityHeadersOptions | undefined} setting - The `securityHeaders` setting of the configuration
+   */
+  public setSecurityHeaders(setting: boolean | ConfigTypes.SecurityHeadersOptions | undefined): void {
+    this.fSecurityHeaders = setting;
   }
 
   /**
@@ -240,6 +256,16 @@ export class RequestHandler {
       checkRouteCors(this.fCors, cors, `\`@Cors()\` on ${instance?.constructor?.name ?? 'Unknown'}.${propertyName}`);
     }
 
+    const securityHeaders = getRouteSecurityHeaders(prototype, propertyName);
+
+    if (securityHeaders) {
+      checkRouteSecurityHeaders(
+        this.fSecurityHeaders,
+        securityHeaders,
+        `\`@SecurityHeaders()\` on ${instance?.constructor?.name ?? 'Unknown'}.${propertyName}`,
+      );
+    }
+
     const args = method.args.length <= 1 ? method.args : [...method.args].sort((a, b) => a.idx - b.idx);
     // a copy, so actions another application registers later never reach this route
     const actions = [...method.actions];
@@ -283,9 +309,11 @@ export class RequestHandler {
       // it is read straight off the request, which is cheaper still. Before
       // middlewares do not count: they are done by the time arguments resolve.
       compression: resolveRouteCompression(method.meta?.compression),
-      // An infrastructure controller does not follow the `cors` setting of the
-      // application either, unless it says so itself.
+      // An infrastructure controller does not follow the `cors` and
+      // `securityHeaders` settings of the application either, unless it says
+      // so itself.
       cors: cors ?? (skipsGlobalMiddlewares(prototype) ? false : undefined),
+      securityHeaders: securityHeaders ?? (skipsGlobalMiddlewares(prototype) ? false : undefined),
       cloneBody:
         !staticActions ||
         afterMiddlewares.some((definition) => readsBody(definition.middleware)) ||

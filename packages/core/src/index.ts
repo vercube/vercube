@@ -37,6 +37,7 @@ export * from './Decorators/Http/Sse';
 export * from './Decorators/Http/Stream';
 export * from './Decorators/Http/Compression';
 export * from './Decorators/Http/Cors';
+export * from './Decorators/Http/SecurityHeaders';
 export * from './Decorators/Http/Throws';
 
 // Hooks

@@ -150,6 +150,7 @@ export class App {
 
     this.gRequestHandler.setBodyLimit(this.fConfig.server?.bodyLimit);
     this.gRequestHandler.setCors(this.fConfig.cors);
+    this.gRequestHandler.setSecurityHeaders(this.fConfig.securityHeaders);
 
     if (this.fConfig.server?.static) {
       this.gStaticRequestHandler.initialize(this.fConfig.server?.static);
