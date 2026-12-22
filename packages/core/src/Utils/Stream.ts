@@ -69,6 +69,13 @@ const GUESSED_TYPES: WeakMap<ReadableStream, string> = new WeakMap();
 const encoder = new TextEncoder();
 
 /**
+ * How many bytes of a synchronous source are put into one chunk of the
+ * stream. Enough to send a short list in one write, small enough that a long
+ * one is still produced as the client reads it.
+ */
+const SYNC_BATCH_BYTES = 64 * 1024;
+
+/**
  * Checks whether an error comes from an aborted `AbortSignal`.
  *
  * @param {unknown} error - The error to check
@@ -138,6 +145,13 @@ export function closeStreamIterator(
  * blocks run, a source that bails out with an `AbortError` ends the stream
  * quietly, and any other error cuts the stream off and goes to `onError`.
  *
+ * A synchronous source (an array, a `function*`) has its next items at hand
+ * without waiting, so they are not sent one per turn: every time the client
+ * is ready, items are taken until they fill `SYNC_BATCH_BYTES` and leave as
+ * one chunk. Nothing is held back by that, as such a source cannot wait
+ * between two items anyway, and a long one is still only produced as fast as
+ * it is read.
+ *
  * @param {AsyncIterator<unknown> | Iterator<unknown>} iterator - The source iterator
  * @param {IterableStreamOptions} options - How to encode items and where to report errors
  * @returns {Promise<ReadableStream<Uint8Array>>} The stream
@@ -148,7 +162,10 @@ export async function iterableToStream(
 ): Promise<ReadableStream<Uint8Array>> {
   const { encode, onError } = options;
 
-  const first = await iterator.next();
+  const firstResult = iterator.next();
+  // An iterator that answers without a promise has every item at hand.
+  const sync = typeof (firstResult as PromiseLike<unknown>)?.then !== 'function';
+  const first = await firstResult;
   // The first chunk: `null` when the source is empty, `undefined` once sent.
   let pending: Uint8Array | null | undefined = null;
 
@@ -164,10 +181,83 @@ export async function iterableToStream(
 
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let closed = false;
+  // What a synchronous source failed with while a chunk was being filled. The
+  // chunk is sent first, and the failure ends the stream on the next pull.
+  let failed: { error: unknown } | undefined;
 
   const stop = (): void => {
     closed = true;
     clearInterval(heartbeat);
+  };
+
+  /**
+   * Ends the stream after the source or the encoding of an item failed.
+   *
+   * @param {ReadableStreamDefaultController<Uint8Array>} controller - The controller of the stream
+   * @param {unknown} error - What was thrown
+   */
+  const fail = (controller: ReadableStreamDefaultController<Uint8Array>, error: unknown): void => {
+    stop();
+    // An item that failed to encode leaves the source paused at its
+    // `yield`, and an errored stream never calls cancel(); close it here.
+    closeStreamIterator(iterator);
+
+    if (isAbortError(error)) {
+      // A source that bails out through an AbortSignal (`req.signal` on
+      // disconnect, its own timeout) stopped on purpose.
+      if (options.onAbort === 'close') {
+        controller.close();
+      } else {
+        controller.error(error);
+      }
+
+      return;
+    }
+
+    controller.error(error);
+    onError?.(error);
+  };
+
+  /**
+   * Sends a chunk of a synchronous source together with the items that
+   * follow it, up to `SYNC_BATCH_BYTES`, and closes the stream when the source
+   * ended on the way. A failure on the way is kept for the next pull: erroring
+   * a stream drops what it has queued, and what was taken before the failure
+   * has to reach the client first, as it does for an asynchronous source.
+   *
+   * @param {ReadableStreamDefaultController<Uint8Array>} controller - The controller of the stream
+   * @param {Uint8Array} head - The chunk that is due
+   */
+  const sendBatch = (controller: ReadableStreamDefaultController<Uint8Array>, head: Uint8Array): void => {
+    const parts: Uint8Array[] = [head];
+    let size = head.byteLength;
+    let ended = false;
+
+    while (size < SYNC_BATCH_BYTES) {
+      try {
+        const result = (iterator as Iterator<unknown>).next();
+
+        if (result.done) {
+          ended = true;
+          break;
+        }
+
+        const bytes = encode(result.value);
+
+        parts.push(bytes);
+        size += bytes.byteLength;
+      } catch (error) {
+        failed = { error };
+        break;
+      }
+    }
+
+    controller.enqueue(parts.length === 1 ? head : concatBytes(parts, size));
+
+    if (ended) {
+      stop();
+      controller.close();
+    }
   };
 
   return new ReadableStream<Uint8Array>({
@@ -189,6 +279,11 @@ export async function iterableToStream(
     },
 
     async pull(controller) {
+      if (failed) {
+        fail(controller, failed.error);
+        return;
+      }
+
       try {
         let chunk: Uint8Array | null;
 
@@ -210,31 +305,18 @@ export async function iterableToStream(
           return;
         }
 
+        if (sync) {
+          sendBatch(controller, chunk);
+          return;
+        }
+
         controller.enqueue(chunk);
       } catch (error) {
         if (closed) {
           return;
         }
 
-        stop();
-        // An item that failed to encode leaves the source paused at its
-        // `yield`, and an errored stream never calls cancel(); close it here.
-        closeStreamIterator(iterator);
-
-        if (isAbortError(error)) {
-          // A source that bails out through an AbortSignal (`req.signal` on
-          // disconnect, its own timeout) stopped on purpose.
-          if (options.onAbort === 'close') {
-            controller.close();
-          } else {
-            controller.error(error);
-          }
-
-          return;
-        }
-
-        controller.error(error);
-        onError?.(error);
+        fail(controller, error);
       }
     },
 
@@ -243,6 +325,25 @@ export async function iterableToStream(
       closeStreamIterator(iterator, onError);
     },
   });
+}
+
+/**
+ * Joins byte chunks into one.
+ *
+ * @param {Uint8Array[]} parts - The chunks, in order
+ * @param {number} size - The sum of their lengths
+ * @returns {Uint8Array} One chunk with the bytes of all of them
+ */
+function concatBytes(parts: Uint8Array[], size: number): Uint8Array {
+  const out = new Uint8Array(size);
+  let offset = 0;
+
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+
+  return out;
 }
 
 /**

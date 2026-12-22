@@ -561,6 +561,155 @@ describe('streaming responses', () => {
     });
   });
 
+  describe('a synchronous source', () => {
+    const decoder = new TextDecoder();
+
+    /** Reads a stream to its end and returns every chunk as text. */
+    async function chunks(stream: ReadableStream<Uint8Array>): Promise<string[]> {
+      const reader = stream.getReader();
+      const out: string[] = [];
+
+      for (;;) {
+        const { value, done } = await reader.read();
+
+        if (done) {
+          return out;
+        }
+
+        out.push(decoder.decode(value));
+      }
+    }
+
+    it('sends the items of an array as one chunk', async () => {
+      const stream = await createStream([{ n: 1 }, { n: 2 }, { n: 3 }]);
+
+      expect(await chunks(stream)).toEqual(['{"n":1}\n{"n":2}\n{"n":3}\n']);
+    });
+
+    it('sends a single item as it is', async () => {
+      const bytes = new Uint8Array([1, 2, 3]);
+      const reader = (await createStream([bytes])).getReader();
+
+      expect((await reader.read()).value).toBe(bytes);
+      expect((await reader.read()).done).toBe(true);
+    });
+
+    it('still sends the items of an asynchronous source one by one', async () => {
+      async function* source(): AsyncGenerator<string> {
+        yield 'a';
+        yield 'b';
+        yield 'c';
+      }
+
+      expect(await chunks(await createStream(source()))).toEqual(['a', 'b', 'c']);
+    });
+
+    it('fills a chunk up to its budget and produces a long source only as it is read', async () => {
+      const line = 'x'.repeat(1023);
+      let produced = 0;
+
+      function* source(): Generator<string> {
+        for (let index = 0; index < 1000; index++) {
+          produced++;
+          yield `${line}\n`;
+        }
+      }
+
+      const reader = (await createStream(source())).getReader();
+      const first = await reader.read();
+
+      // 64 KiB of 1 KiB lines, and not the megabyte the source has in it
+      expect(first.value?.byteLength).toBe(64 * 1024);
+      expect(produced).toBeLessThan(200);
+
+      let total = first.value?.byteLength ?? 0;
+
+      for (;;) {
+        const { value, done } = await reader.read();
+
+        if (done) {
+          break;
+        }
+
+        total += value.byteLength;
+      }
+
+      expect(total).toBe(1000 * 1024);
+      expect(produced).toBe(1000);
+    });
+
+    it('sends what it took before the source failed, then cuts the stream off', async () => {
+      const failure = new Error('row 3 is broken');
+      const onError = vi.fn();
+      let cleaned = false;
+
+      function* source(): Generator<string> {
+        try {
+          yield 'one\n';
+          yield 'two\n';
+          throw failure;
+        } finally {
+          cleaned = true;
+        }
+      }
+
+      const reader = (await createStream(source(), { onError })).getReader();
+
+      expect(decoder.decode((await reader.read()).value)).toBe('one\ntwo\n');
+      await expect(reader.read()).rejects.toBe(failure);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
+      expect(cleaned).toBe(true);
+    });
+
+    it('sends what it took before an item could not be serialized, and closes the source', async () => {
+      const onError = vi.fn();
+      let cleaned = false;
+
+      function* source(): Generator<unknown> {
+        try {
+          yield { n: 1 };
+          yield () => {};
+          yield { n: 3 };
+        } finally {
+          cleaned = true;
+        }
+      }
+
+      const reader = (await createStream(source(), { onError })).getReader();
+
+      expect(decoder.decode((await reader.read()).value)).toBe('{"n":1}\n');
+      await expect(reader.read()).rejects.toThrow();
+      expect(onError).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(cleaned).toBe(true));
+    });
+
+    it('closes the source of a client that stopped reading', async () => {
+      let cleaned = false;
+
+      function* source(): Generator<string> {
+        try {
+          for (;;) {
+            yield 'x'.repeat(1024);
+          }
+        } finally {
+          cleaned = true;
+        }
+      }
+
+      const reader = (await createStream(source())).getReader();
+
+      await reader.read();
+      await reader.cancel();
+      await vi.waitFor(() => expect(cleaned).toBe(true));
+    });
+
+    it('sends the events of an array in one chunk for @Sse too', async () => {
+      const stream = await createStream(['data: a\n\n', 'data: b\n\n']);
+
+      expect(await chunks(stream)).toEqual(['data: a\n\ndata: b\n\n']);
+    });
+  });
+
   describe('streamFile', () => {
     it('sets the type from the extension, the disposition and the length', async () => {
       const response = await call('/file');
