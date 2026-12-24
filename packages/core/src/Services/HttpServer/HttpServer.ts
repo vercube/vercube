@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { Container, Inject } from '@vercube/di';
 import { Logger } from '@vercube/logger';
 import { serve } from 'srvx';
@@ -35,6 +36,43 @@ function isReusePortSupported(): boolean {
   const platform = deno?.build?.os ?? (typeof process === 'undefined' ? undefined : process.platform);
 
   return platform === 'linux';
+}
+
+/** What a key or a certificate in PEM format starts with. */
+const PEM_START = '-----BEGIN ';
+
+/**
+ * Reads the key and the certificate `server.https` names.
+ *
+ * @param {ConfigTypes.HttpsOptions} https - The option
+ * @returns {Promise<{ key: string; cert: string }>} Both in PEM format
+ * @throws {Error} When one of them cannot be read or is in another format
+ */
+async function readCertificate(https: ConfigTypes.HttpsOptions): Promise<{ key: string; cert: string }> {
+  const read = async (option: 'key' | 'cert'): Promise<string> => {
+    const value = https[option];
+
+    if (value?.includes(PEM_START)) {
+      return value.slice(value.indexOf(PEM_START));
+    }
+
+    let text: string;
+
+    try {
+      text = await readFile(value, 'utf8');
+    } catch (error) {
+      throw CoreErrors.HTTPS_CERTIFICATE_INVALID({ option, path: String(value), reason: 'cannot be read' }, { cause: error });
+    }
+
+    if (!text.includes(PEM_START)) {
+      throw CoreErrors.HTTPS_CERTIFICATE_INVALID({ option, path: value, reason: 'is not in PEM format' });
+    }
+
+    // a tool may write a description in front, which the server would take for a path
+    return text.slice(text.indexOf(PEM_START));
+  };
+
+  return { key: await read('key'), cert: await read('cert') };
 }
 
 /**
@@ -81,6 +119,14 @@ export class HttpServer {
    * @private
    */
   private fListening: boolean = false;
+
+  /**
+   * Why the certificate of `server.https` could not be read. Kept for
+   * {@link HttpServer.listen}: an application that never listens, in a test or
+   * while it is built, needs no certificate.
+   * @private
+   */
+  private fCertificateError: unknown;
 
   /**
    * List of plugins to be applied to the HTTP server
@@ -190,7 +236,15 @@ export class HttpServer {
    * @returns {Promise<void>} A promise that resolves when the server is ready
    */
   public async initialize(config: ConfigTypes.Config): Promise<void> {
-    const { port, host, reusePort } = config.server ?? {};
+    const { port, host, reusePort, https } = config.server ?? {};
+
+    const tls = https
+      ? await readCertificate(https).catch((error: unknown) => {
+          this.fCertificateError = error;
+
+          return undefined;
+        })
+      : undefined;
 
     const compressor = await ResponseCompressor.create(config.compression);
 
@@ -218,6 +272,10 @@ export class HttpServer {
       // Config can still force it on or off.
       reusePort: reusePort ?? isReusePortSupported(),
       port,
+      // Without HTTP/2, which srvx turns on together with a certificate: it
+      // cannot cut off a connection there, so an open event stream would keep
+      // `close()` waiting past its timeout.
+      ...(tls === undefined ? {} : { protocol: 'https', tls, node: { http2: false } }),
       fetch: this.handleRequest.bind(this),
       plugins: this.fPlugins,
       manual: true,
@@ -238,6 +296,11 @@ export class HttpServer {
    * @returns {Promise<void>} A promise that resolves when the server is ready to listen
    */
   public async listen(): Promise<void> {
+    // never in plain HTTP instead: the port was asked to be encrypted
+    if (this.fCertificateError !== undefined) {
+      throw this.fCertificateError;
+    }
+
     await this.fServer.serve();
     await this.fServer.ready();
 
