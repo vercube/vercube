@@ -408,6 +408,52 @@ describe('review fixes', () => {
     await app.get('/keyed/sliding').headers(from('1.1.1.1')).expect(429);
   });
 
+  it.each([1, 3, 5])('should let %i requests per window through to a client that retries all the time', async (limit) => {
+    const app = await setup();
+    const manager = app.resolve(RateLimitManager);
+    const options = manager.resolve({ scope: 'global', name: 'retried', limit, windowMs: 1000, algorithm: 'sliding' });
+    const allowed = [0, 0, 0, 0, 0];
+
+    for (let now = 0; now < 5000; now += 20) {
+      const result = await manager.consume(options, 'client', now);
+
+      if (result.allowed) {
+        allowed[Math.floor(now / 1000)]++;
+      }
+    }
+
+    expect(allowed).toEqual([limit, limit, limit, limit, limit]);
+  });
+
+  it.each([1, 3, 5])('should tell a client of a sliding window of %i the exact moment it gets through', async (limit) => {
+    const app = await setup();
+    const manager = app.resolve(RateLimitManager);
+
+    // from the first window, where the current count is full, and from the
+    // second, where the previous one weighs in
+    for (const [name, start] of [
+      ['full', 300],
+      ['weighed', 1100],
+    ] as const) {
+      const options = manager.resolve({ scope: 'global', name, limit, windowMs: 1000, algorithm: 'sliding' });
+
+      for (let i = 0; i < limit; i++) {
+        await manager.consume(options, 'client', 0);
+      }
+
+      let result = await manager.consume(options, 'client', start);
+
+      while (result.allowed) {
+        result = await manager.consume(options, 'client', start);
+      }
+
+      const retryAt = Math.ceil(result.retryAt!);
+
+      expect((await manager.consume(options, 'client', retryAt - 1)).allowed).toBe(false);
+      expect((await manager.consume(options, 'client', retryAt)).allowed).toBe(true);
+    }
+  });
+
   it('should hand a key function a null context when the app has none', async () => {
     @Controller('/contextless')
     class ContextlessController {
@@ -469,7 +515,7 @@ describe('review fixes', () => {
 
     const rejected = await app.get('/keyed/sliding').headers(from('1.1.1.1')).expect(429);
 
-    // the 1 s window resets in 1 s, but its 4 requests weigh 3 until 1.25 s later
+    // the 1 s window resets in 1 s, but its 4 requests still count then, and 3 right after
     expect(rejected.headers.get('ratelimit-reset')).toBe('1');
     expect(rejected.headers.get('retry-after')).toBe('2');
   });

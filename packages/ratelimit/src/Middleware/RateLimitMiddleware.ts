@@ -3,6 +3,7 @@ import { Container, Inject, InjectOptional } from '@vercube/di';
 import { countError, countLimited } from '../Common/Instrument';
 import { RateLimitErrors } from '../Errors/Catalog';
 import { RateLimitManager } from '../Services/RateLimitManager';
+import { addressKey, isClientGone } from '../Utils/Client';
 import type { RateLimitTypes } from '../Types/RateLimitTypes';
 import type { MiddlewareOptions } from '@vercube/core';
 
@@ -55,9 +56,16 @@ export class RateLimitMiddleware extends BaseMiddleware<RateLimitTypes.DeclaredO
     const manager = (this.fManager ??= this.manager());
     const options = (this.fOptions ??= manager.resolve(args.middlewareArgs ?? { scope: 'global' }, args.route));
     const ip = getRequestIP(request, { trustProxy: options.trustProxy });
-    const client = options.key ? await options.key({ request, ip, context: this.gRequestContext }) : ip;
+    const client = options.key ? await options.key({ request, ip, context: this.gRequestContext }) : addressKey(ip);
 
     if (client === null || client === undefined || client === '') {
+      // nobody reads the answer, but the handler must not run uncounted
+      if (ip === null && isClientGone(request)) {
+        countLimited(options.name);
+
+        throw RateLimitErrors.LIMIT_EXCEEDED();
+      }
+
       manager.reportNoIdentity(options.name);
       return;
     }
