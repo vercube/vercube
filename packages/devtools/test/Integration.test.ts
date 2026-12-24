@@ -588,4 +588,61 @@ describe('devtools API', () => {
     expect((await devtoolsFetch(app, '/_devtools/api/scheduler/run/reports.build', { method: 'POST' })).status).toBe(403);
     expect(triggered).toHaveLength(1);
   });
+
+  describe('a request sent to another host', () => {
+    // what a page sends after its name was pointed at this machine: to the browser it is same-origin
+    const rebound = {
+      host: 'attacker.example:3000',
+      origin: 'http://attacker.example:3000',
+      'sec-fetch-site': 'same-origin',
+      'x-devtools-request': '1',
+      'x-forwarded-host': 'localhost:3000',
+    };
+
+    it.each([
+      ['GET', '/_devtools'],
+      ['GET', '/_devtools/api/signals/traces'],
+      ['GET', '/_devtools/api/signals/logs'],
+      ['GET', '/_devtools/api/snapshot'],
+      ['GET', '/_devtools/api/stream'],
+      ['POST', '/_devtools/api/signals/logs/clear'],
+    ])('is refused without a token: %s %s', async (method, path) => {
+      const app = await createDevtoolsApp();
+      const response = await devtoolsFetch(app, path, { method, headers: rebound });
+
+      expect(response.status).toBe(403);
+      expect(await response.text()).toContain('allowedHosts');
+      expect(
+        (await devtoolsFetch(app, path, { method, headers: { ...rebound, host: 'localhost:3000', origin: '' } })).status,
+      ).toBe(200);
+    });
+
+    it('is answered when the host is allowed or is the one the application listens on', async () => {
+      const app = await createDevtoolsApp({ allowedHosts: ['app.test'] }, undefined, { server: { host: 'dev.test' } });
+
+      for (const [host, status] of [
+        ['app.test:3000', 200],
+        ['dev.test:3000', 200],
+        ['attacker.example', 403],
+      ] as const) {
+        expect((await devtoolsFetch(app, '/_devtools/api/signals/logs', { headers: { host } })).status).toBe(status);
+      }
+    });
+
+    it('is answered for any host with allowedHosts: true', async () => {
+      const app = await createDevtoolsApp({ allowedHosts: true });
+
+      expect((await devtoolsFetch(app, '/_devtools/api/signals/logs', { headers: rebound })).status).toBe(200);
+    });
+
+    it('needs the token when there is one, and nothing else', async () => {
+      const app = await createDevtoolsApp({ token: 'secret' });
+
+      expect((await devtoolsFetch(app, '/_devtools/api/signals/logs', { headers: rebound })).status).toBe(401);
+      expect(
+        (await devtoolsFetch(app, '/_devtools/api/signals/logs', { headers: { ...rebound, 'x-devtools-token': 'secret' } }))
+          .status,
+      ).toBe(200);
+    });
+  });
 });
