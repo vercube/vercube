@@ -1,4 +1,4 @@
-import { Controller, createApp, Get, HttpServer, type App } from '@vercube/core';
+import { Controller, createApp, Get, HttpServer, Stream, type App } from '@vercube/core';
 import { Inject } from '@vercube/di';
 import { describe, expect, it, vi } from 'vitest';
 import { CloudflareBindings, toPagesFunction, toServerlessHandler } from '../../src/Adapters/cloudflare';
@@ -32,6 +32,13 @@ class CloudflareController {
     this.gCloudflare.waitUntil(Promise.resolve('written'));
 
     return { queued: this.gCloudflare.active };
+  }
+
+  @Get('/stream')
+  @Stream()
+  public async *stream(): AsyncGenerator<string> {
+    yield 'first ';
+    yield this.gCloudflare.env.GREETING;
   }
 
   @Get('/long')
@@ -77,6 +84,13 @@ describe('Cloudflare adapter', () => {
 
     expect(await first.json()).toEqual({ message: 'first' });
     expect(await second.json()).toEqual({ message: 'second' });
+  });
+
+  it('keeps the bindings for every chunk of a stream', async () => {
+    const handler = toServerlessHandler<Env>(await createCloudflareApp());
+    const response = await handler.fetch(request('/stream'), { GREETING: 'hello' }, context());
+
+    expect(await response.text()).toBe('first hello');
   });
 
   it('passes waitUntil() through to the execution context', async () => {

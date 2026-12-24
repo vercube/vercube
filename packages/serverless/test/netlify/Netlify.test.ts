@@ -1,4 +1,4 @@
-import { Controller, createApp, Get, HttpServer, type App } from '@vercube/core';
+import { Controller, createApp, Get, HttpServer, Stream, type App } from '@vercube/core';
 import { Inject } from '@vercube/di';
 import { describe, expect, it, vi } from 'vitest';
 import { NetlifyContext, toServerlessHandler } from '../../src/Adapters/netlify';
@@ -32,6 +32,13 @@ class NetlifyController {
     this.gNetlify.waitUntil(Promise.resolve('written'));
 
     return { queued: this.gNetlify.active };
+  }
+
+  @Get('/stream')
+  @Stream()
+  public async *stream(): AsyncGenerator<string> {
+    yield 'first ';
+    yield this.gNetlify.context.geo?.country?.code ?? 'nowhere';
   }
 
   @Get('/long')
@@ -69,6 +76,13 @@ describe('Netlify adapter', () => {
 
     expect(await first.json()).toEqual({ country: 'PL' });
     expect(await second.json()).toEqual({ country: 'DE' });
+  });
+
+  it('keeps the context for every chunk of a stream', async () => {
+    const handler = toServerlessHandler(await createNetlifyApp());
+    const response = await handler(request('/stream'), { geo: { country: { code: 'PL' } } });
+
+    expect(await response.text()).toBe('first PL');
   });
 
   it('passes waitUntil() to the platform when it offers one', async () => {
