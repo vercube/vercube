@@ -100,6 +100,8 @@ pnpm bench:ladder --target before=packages/core/tmp/before/index.mjs --target af
 
 The same routes run in process with `pnpm test:bench`, which is quicker but does not see the server.
 
+CodSpeed runs those benches on pull requests. Wrap the body of a new one in `repeat()` or `repeatAsync()` from `packages/core/test/Bench/Repeat.ts`: CodSpeed measures a single call right after a garbage collection, which says little about the code.
+
 ## Coding Standards
 
 - Follow the existing code style and formatting
