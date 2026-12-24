@@ -2,6 +2,7 @@ import { describe, test } from 'vitest';
 import { Body, Controller, createApp, Get, Param, Post, QueryParam } from '../../src';
 import { RequestHandler } from '../../src/Services/Router/RequestHandler';
 import { Router } from '../../src/Services/Router/Router';
+import { CALLS, repeat, repeatAsync } from './Repeat';
 
 /**
  * Argument resolution is the part of the request path that grows with the
@@ -39,24 +40,30 @@ const queryRequest = new Request('http://localhost/bench/id/1?name=bun');
 const bodyRoute = router.match('POST', '/bench/json')!;
 const bodyPayload = JSON.stringify({ hello: 'world' });
 
-describe('[Bench] Argument resolution', () => {
+describe(`[Bench] Argument resolution (x${CALLS})`, () => {
   test('handleRequest - path parameter and query parameter', async ({ bench }) => {
-    await bench('handleRequest - path parameter and query parameter', () => {
-      handler.handleRequest(queryRequest, queryRoute);
-    }).run();
+    await bench(
+      'handleRequest - path parameter and query parameter',
+      repeat(() => {
+        handler.handleRequest(queryRequest, queryRoute);
+      }),
+    ).run();
   });
 
   test('handleRequest - JSON body', async ({ bench }) => {
-    await bench('handleRequest - JSON body', async () => {
-      // A fresh request per iteration: a body can only be read once.
-      await handler.handleRequest(
-        new Request('http://localhost/bench/json', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: bodyPayload,
-        }),
-        bodyRoute,
-      );
-    }).run();
+    await bench(
+      'handleRequest - JSON body',
+      repeatAsync(async () => {
+        // A fresh request per iteration: a body can only be read once.
+        await handler.handleRequest(
+          new Request('http://localhost/bench/json', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: bodyPayload,
+          }),
+          bodyRoute,
+        );
+      }),
+    ).run();
   });
 });
