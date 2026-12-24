@@ -1,21 +1,17 @@
 import { metrics, trace } from '@opentelemetry/api';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { MeterProvider } from '@opentelemetry/sdk-metrics';
-import {
-  AlwaysOffSampler,
-  AlwaysOnSampler,
-  BatchSpanProcessor,
-  NodeTracerProvider,
-  ParentBasedSampler,
-  TraceIdRatioBasedSampler,
-} from '@opentelemetry/sdk-trace-node';
+import { AlwaysOffSampler, AlwaysOnSampler, ParentBasedSampler, TraceIdRatioBasedSampler } from '@opentelemetry/sdk-trace';
 import { createOtlpTraceExporter } from './Otlp';
 import { CompositeSpanProcessor } from './Sdk/Composite';
+import { BatchSpanProcessor, NodeTracerProvider } from './Sdk/Tracing';
 import type { IMetricReader } from '@opentelemetry/sdk-metrics';
-import type { Sampler, SpanExporter, SpanProcessor } from '@opentelemetry/sdk-trace-node';
+import type { Sampler, SpanExporter, SpanProcessor } from '@opentelemetry/sdk-trace';
 import type { TelemetryTypes } from '@vercube/core';
 
 export { CompositeSpanProcessor } from './Sdk/Composite';
+export { BasicTracerProvider, BatchSpanProcessor, NodeTracerProvider, SimpleSpanProcessor } from './Sdk/Tracing';
+export type { BatchSpanProcessorConfig, TracerRegistration } from './Sdk/Tracing';
 
 // The SDK surface a consumer needs to build its own pipeline, re-exported so
 // `@vercube/telemetry` stays the only package in the framework that declares an
@@ -29,10 +25,8 @@ export {
   PeriodicExportingMetricReader,
 } from '@opentelemetry/sdk-metrics';
 export type { IMetricReader, PushMetricExporter, ResourceMetrics } from '@opentelemetry/sdk-metrics';
-export { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
-export type { ReadableSpan, Span as SdkSpan, SpanExporter, SpanProcessor } from '@opentelemetry/sdk-trace-base';
-export { BatchSpanProcessor, NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
-export type { Sampler } from '@opentelemetry/sdk-trace-node';
+export { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
+export type { ReadableSpan, Sampler, Span as SdkSpan, SpanExporter, SpanProcessor } from '@opentelemetry/sdk-trace';
 
 /**
  * Options for {@link startNodeTelemetry}.

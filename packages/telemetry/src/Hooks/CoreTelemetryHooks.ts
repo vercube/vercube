@@ -77,6 +77,9 @@ export class CoreTelemetryHooks implements TelemetryTypes.Hooks {
    */
   private readonly fRedactSources: readonly string[];
 
+  /** Request spans held open until their bodies are read, each resolving once it ended. */
+  private readonly fOpen: Set<Promise<void>> = new Set();
+
   /** Lazily created duration histogram. */
   private fDuration: Histogram | undefined;
 
@@ -155,6 +158,10 @@ export class CoreTelemetryHooks implements TelemetryTypes.Hooks {
             return this.fBodyBytes > 0 ? this.attachBodies(span, requestBody, value) : undefined;
           }
         : undefined,
+      (ended) => {
+        this.fOpen.add(ended);
+        void ended.then(() => this.fOpen.delete(ended));
+      },
     );
   }
 
@@ -215,9 +222,17 @@ export class CoreTelemetryHooks implements TelemetryTypes.Hooks {
     return this.fExclude.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
   }
 
-  /** @inheritdoc */
-  public flush(): Promise<void> {
-    return this.fTelemetry.flush();
+  /**
+   * Pushes out what is buffered, and every span that is still held open for its
+   * bodies as soon as it ends. Each is flushed on its own, so one long response
+   * does not hold back the spans of the others.
+   *
+   * @returns Resolves once all of them are out
+   */
+  public async flush(): Promise<void> {
+    const flush = (): Promise<void> => this.fTelemetry.flush();
+
+    await Promise.all([flush(), ...[...this.fOpen].map((ended) => ended.then(flush))]);
   }
 
   /** @inheritdoc */

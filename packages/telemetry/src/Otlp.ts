@@ -1,6 +1,6 @@
 import { TelemetryErrors } from './Errors/Catalog';
 import type { PushMetricExporter } from '@opentelemetry/sdk-metrics';
-import type { SpanExporter } from '@opentelemetry/sdk-trace-base';
+import type { SpanExporter } from '@opentelemetry/sdk-trace';
 
 /**
  * OTLP serialization and exporters.

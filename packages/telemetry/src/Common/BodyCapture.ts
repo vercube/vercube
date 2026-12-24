@@ -55,7 +55,7 @@ export function captureRequestBody(request: Request, maxBytes: number): Promise<
     return undefined;
   }
 
-  return readBody(request.clone(), request.headers, maxBytes);
+  return readBody(request, maxBytes);
 }
 
 /**
@@ -80,7 +80,7 @@ export function captureResponseBody(response: Response, maxBytes: number): Promi
     return Promise.resolve(omitted(contentType, 'streaming'));
   }
 
-  return readBody(response.clone(), response.headers, maxBytes);
+  return readBody(response, maxBytes);
 }
 
 /**
@@ -103,26 +103,28 @@ export function addBodyEvent(span: Span, name: string, preview: BodyPreview): vo
 /**
  * Reads a message body into a capped, decoded preview.
  *
- * @param message - A clone of the request or response
- * @param headers - Headers of the original message
+ * @param message - The original request or response, cloned here before anything reads it
  * @param maxBytes - Cap on the kept prefix
  * @returns The preview
  */
-async function readBody(message: Request | Response, headers: Headers, maxBytes: number): Promise<BodyPreview> {
-  const contentType = headers.get('content-type');
-  const declared = Number.parseInt(headers.get('content-length') ?? '', 10);
+async function readBody(message: Request | Response, maxBytes: number): Promise<BodyPreview> {
+  const contentType = message.headers.get('content-type');
+  const declared = Number.parseInt(message.headers.get('content-length') ?? '', 10);
 
   // A request built in-process carries no content-length, so this shortcut only
   // fires for real network traffic; everything else is read and capped below.
+  // It comes before the clone: a clone nobody reads keeps the whole body in
+  // memory while the original is sent.
   if (Number.isFinite(declared) && declared > maxBytes) {
     return omitted(contentType, 'too-large', declared);
   }
 
+  const copy = message.clone();
   let bytes: Uint8Array;
   let size: number;
 
   try {
-    ({ bytes, size } = await readCapped(message, maxBytes));
+    ({ bytes, size } = await readCapped(copy, maxBytes));
   } catch {
     return omitted(contentType, 'unreadable');
   }

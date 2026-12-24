@@ -1,4 +1,4 @@
-import { context, propagation, trace } from '@opentelemetry/api';
+import { context, metrics, propagation, trace } from '@opentelemetry/api';
 import { BasePlugin, RequestContext, resolveTelemetryOptions, TelemetryRegistry } from '@vercube/core';
 import { Logger } from '@vercube/logger';
 import { bootstrapRecorder } from '../Bootstrap/BootstrapSpans';
@@ -120,9 +120,8 @@ export class TelemetryPlugin extends BasePlugin<TelemetryTypes.Options> {
 
     // Whatever provider the application ended up with, flushing it is what
     // `Telemetry.flush()` has to reach.
-    telemetry.onFlush(async () => {
-      await (trace.getTracerProvider() as { forceFlush?: () => Promise<void> }).forceFlush?.();
-    });
+    telemetry.onFlush(() => forceFlush(trace.getTracerProvider()));
+    telemetry.onFlush(() => forceFlush(metrics.getMeterProvider()));
 
     // Every log line gets the ids of the span that was active when it was
     // written, which is what makes logs and traces line up in any backend.
@@ -152,4 +151,25 @@ function normalize(value: boolean | TelemetryTypes.Options | undefined): Telemet
   }
 
   return typeof value === 'boolean' ? { enabled: value } : value;
+}
+
+/** A provider of an SDK, or the stand-in the API hands out for the tracer provider. */
+interface FlushableProvider {
+  forceFlush?(): Promise<void>;
+  getDelegate?(): FlushableProvider;
+}
+
+/**
+ * Makes the provider an application registered export what it has buffered.
+ *
+ * `trace.getTracerProvider()` returns a proxy that has no `forceFlush()`, the
+ * provider itself is behind it.
+ *
+ * @param provider - Provider as the API returns it
+ * @returns Resolves once exported, at once for a provider that buffers nothing
+ */
+async function forceFlush(provider: object): Promise<void> {
+  const flushable = provider as FlushableProvider;
+
+  await (flushable.getDelegate?.() ?? flushable).forceFlush?.();
 }

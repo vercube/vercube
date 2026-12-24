@@ -5,6 +5,9 @@ import type { ServerlessHandler } from '../../Types/ServerlessTypes';
 import type { HttpRequest } from '@azure/functions';
 import type { App } from '@vercube/core';
 
+/** How long a response waits for its telemetry, in milliseconds. */
+const FLUSH_WAIT = 1000;
+
 /**
  * Converts a Vercube App instance into an Azure Functions handler function for HTTP integration.
  *
@@ -33,7 +36,8 @@ export function toServerlessHandler(app: App): ServerlessHandler<HttpRequest, an
     const request = convertEventToRequest(event);
     const response = await app.fetch(request);
 
-    await flushTelemetry(app);
+    // Azure streams a response when asked to, and one that never ends must still start
+    await flushTelemetry(app, FLUSH_WAIT);
 
     return convertResponseToAzureFunctionsResponse(response);
   };
