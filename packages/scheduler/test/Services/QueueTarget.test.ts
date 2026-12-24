@@ -193,6 +193,178 @@ describe('queue target', () => {
     expect(outcomes(replica.events)).toEqual({ enqueued: 1, 'skipped-overlap': 1 });
   });
 
+  describe('when the broker delivers a job again', () => {
+    /** Hands an occurrence to a worker the way the queue does. */
+    const deliver = (replica: QueueReplica, minute: number = 1): Promise<void> =>
+      (replica.queue as unknown as { process(...args: unknown[]): Promise<void> }).process('default', 'reports', {
+        id: `job-${minute}`,
+        job: 'reports.build',
+        payload: {
+          name: 'reports.build',
+          scheduledAt: `2026-01-01T00:0${minute}:00.000Z`,
+          occurrenceId: `reports.build@2026-01-01T00:0${minute}:00.000Z`,
+        },
+        headers: {},
+        attempt: 1,
+      });
+
+    /** Two workers, the handler of the first one runs until the test ends it. */
+    async function twoWorkers(): Promise<{
+      first: QueueReplica;
+      second: QueueReplica;
+      ran: string[];
+      finish: (error?: Error) => void;
+    }> {
+      const ran: string[] = [];
+      const [first, second] = [await createQueueReplica('first'), await createQueueReplica('second')];
+      let finish!: (error?: Error) => void;
+      const running = new Promise<void>((resolve, reject) => {
+        finish = (error) => (error ? reject(error) : resolve());
+      });
+
+      for (const [name, replica] of Object.entries({ first, second })) {
+        replica.scheduler.add({
+          name: 'reports.build',
+          schedule: { every: '1h' },
+          target: { queue: 'reports' },
+          handler: async () => {
+            ran.push(name);
+
+            if (name === 'first') {
+              await running;
+            }
+          },
+        });
+        await replica.scheduler.start();
+      }
+
+      return { first, second, ran, finish };
+    }
+
+    it('repeats the run of a crashed worker once its lock expired', async () => {
+      const { first, second, ran, finish } = await twoWorkers();
+      const crashed = deliver(first);
+
+      await vi.waitFor(() => expect(ran).toEqual(['first']));
+      // a dead process extends nothing, and releases nothing either
+      vi.spyOn(store, 'extend').mockResolvedValue(true);
+
+      const again = deliver(second);
+
+      await clock.advance('29s');
+      expect(ran).toEqual(['first']);
+
+      await clock.advance('2s');
+      await again;
+
+      expect(ran).toEqual(['first', 'second']);
+      expect(outcomes(second.events)).toEqual({ completed: 1 });
+
+      finish();
+      await crashed;
+    });
+
+    it('leaves the run to a worker that is alive', async () => {
+      const { first, second, ran, finish } = await twoWorkers();
+      const running = deliver(first);
+
+      await vi.waitFor(() => expect(ran).toEqual(['first']));
+
+      const again = deliver(second);
+
+      await clock.advance('35s');
+      await again;
+
+      expect(ran).toEqual(['first']);
+      expect(outcomes(second.events)).toEqual({ 'skipped-overlap': 1 });
+
+      finish();
+      await running;
+    });
+
+    it('does not repeat a run that completed meanwhile', async () => {
+      const { first, second, ran, finish } = await twoWorkers();
+      const running = deliver(first);
+
+      await vi.waitFor(() => expect(ran).toEqual(['first']));
+
+      const again = deliver(second);
+
+      await clock.advance('5s');
+      finish();
+      await running;
+      await clock.advance('2s');
+      await again;
+
+      expect(ran).toEqual(['first']);
+      expect(outcomes(second.events)).toEqual({ 'skipped-overlap': 1 });
+      // the lock it took to find out is free again
+      expect(await store.holder('active:reports.build')).toBeNull();
+    });
+
+    it('repeats a run that failed meanwhile', async () => {
+      const { first, second, ran, finish } = await twoWorkers();
+      const running = deliver(first);
+
+      await vi.waitFor(() => expect(ran).toEqual(['first']));
+
+      const again = deliver(second);
+
+      await clock.advance('5s');
+      finish(new Error('boom'));
+      await expect(running).rejects.toThrow('boom');
+      await clock.advance('2s');
+      await again;
+
+      expect(ran).toEqual(['first', 'second']);
+    });
+
+    it('still skips another occurrence at once', async () => {
+      const { first, second, ran, finish } = await twoWorkers();
+      const running = deliver(first, 1);
+
+      await vi.waitFor(() => expect(ran).toEqual(['first']));
+      await deliver(second, 2);
+
+      expect(outcomes(second.events)).toEqual({ 'skipped-overlap': 1 });
+
+      finish();
+      await running;
+    });
+
+    it('stops waiting when the scheduler stops, and lets the queue have the job back', async () => {
+      const { first, second, ran, finish } = await twoWorkers();
+      const running = deliver(first);
+
+      await vi.waitFor(() => expect(ran).toEqual(['first']));
+
+      const again = expect(deliver(second)).rejects.toThrow('shutting down');
+
+      await vi.waitFor(() => expect(clock.pending().length).toBeGreaterThan(3));
+      await second.scheduler.stop();
+      await again;
+
+      finish();
+      await running;
+    });
+
+    it('skips as before on a store that cannot tell who holds a lock', async () => {
+      const { first, second, ran, finish } = await twoWorkers();
+
+      vi.spyOn(store, 'holder').mockResolvedValue(undefined as never);
+
+      const running = deliver(first);
+
+      await vi.waitFor(() => expect(ran).toEqual(['first']));
+      await deliver(second);
+
+      expect(outcomes(second.events)).toEqual({ 'skipped-overlap': 1 });
+
+      finish();
+      await running;
+    });
+  });
+
   it('records a failed enqueue', async () => {
     const replica = await createQueueReplica('a');
 

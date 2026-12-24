@@ -87,7 +87,7 @@ export const SchedulerErrors = defineErrorCatalog('VERCUBE_SCHEDULER', {
   },
   SHUTTING_DOWN: {
     message: 'The scheduler is shutting down',
-    why: 'The scheduler was stopped, and this run was still going after the `shutdownTimeout`. The `signal` of its context was aborted with this error.',
+    why: 'The scheduler was stopped, and this run was still going after the `shutdownTimeout`: the `signal` of its context was aborted with this error. Or a run taken off a queue was still waiting for the lock of a worker that crashed.',
     fix: 'Make the handler stop when `context.signal` aborts, or raise `shutdownTimeout` in the `SchedulerPlugin` options.',
     create: (message) => new SchedulerError(message, 'shutdown'),
   },

@@ -1,11 +1,15 @@
+import { EventEmitter } from 'node:events';
+import { Container } from '@vercube/di';
+import { Logger } from '@vercube/logger';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SchedulerError } from '../../src/Errors/SchedulerError';
 import { PostgresStore } from '../../src/Stores/PostgresStore';
 
 const state = vi.hoisted(() => ({ pools: [] as any[], failCreate: false }));
 
-vi.mock('pg', () => ({
-  Pool: class {
+vi.mock('pg', async () => ({
+  // oxlint-disable-next-line unicorn/prefer-event-target
+  Pool: class extends (await import('node:events')).EventEmitter {
     public options: unknown;
     public query = vi.fn(async (text: string) => {
       if (state.failCreate && text.includes('CREATE TABLE')) {
@@ -19,6 +23,7 @@ vi.mock('pg', () => ({
     public end = vi.fn(async () => undefined);
 
     constructor(options: unknown) {
+      super();
       this.options = options;
       state.pools.push(this);
     }
@@ -230,6 +235,58 @@ describe('PostgresStore', () => {
     expect(state.pools).toHaveLength(3);
     expect(state.pools[1].end).toHaveBeenCalledTimes(1);
     await store.close();
+  });
+
+  it('reads the holder of a live claim', async () => {
+    const pool = givenPool({ rows: [{ owner: 'pod-a' }], rowCount: 1 });
+    const store = new PostgresStore();
+
+    await store.initialize({ pool, createTables: false });
+
+    expect(await store.holder('active:a')).toBe('pod-a');
+    expect(sql(pool.query.mock.calls[0][0])).toBe(
+      'SELECT owner FROM "vercube_scheduler_locks" WHERE key = $1 AND expires_at > now()',
+    );
+    expect(pool.query.mock.calls[0][1]).toEqual(['active:a']);
+
+    pool.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    expect(await store.holder('active:a')).toBeNull();
+  });
+
+  it('reports an idle connection the database closed instead of ending the process', async () => {
+    const container = new Container();
+    const logger = { warn: vi.fn() };
+
+    container.bindInstance(Logger, logger as unknown as Logger);
+
+    const store = container.resolve(PostgresStore);
+
+    await store.initialize({ connectionString: 'postgres://db/app' });
+
+    // throws when nobody listens, which is what ended the process
+    state.pools[0].emit('error', new Error('terminating connection due to administrator command'));
+
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('closed an idle connection'), expect.any(Error));
+  });
+
+  it('listens to the connection it creates the tables on while it holds it', async () => {
+    // oxlint-disable-next-line unicorn/prefer-event-target
+    const client = Object.assign(new EventEmitter(), {
+      query: vi.fn(async (text: string) => {
+        if (text === 'BEGIN') {
+          client.emit('error', new Error('Connection terminated unexpectedly'));
+          throw new Error('Connection terminated unexpectedly');
+        }
+
+        return { rows: [], rowCount: 0 };
+      }),
+      release: vi.fn(),
+    });
+    const pool = { ...givenPool(), connect: vi.fn(async () => client) };
+
+    await expect(new PostgresStore().initialize({ pool })).rejects.toThrow('terminated unexpectedly');
+    expect(client.release).toHaveBeenCalled();
+    expect(client.listenerCount('error')).toBe(0);
   });
 
   it('creates the tables under an advisory lock on one connection', async () => {
