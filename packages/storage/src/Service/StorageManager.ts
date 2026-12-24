@@ -6,6 +6,9 @@ import { Storage } from './Storage';
 import type { StorageError } from '../Errors/StorageError';
 import type { StorageTypes } from '../Types/StorageTypes';
 
+/** Milliseconds between two attempts to initialize a mount that failed. */
+const RETRY_DELAY = 1000;
+
 /**
  * Manages multiple storage instances and provides a unified interface for storage operations.
  * Each storage instance is identified by a unique name and implements the Storage interface.
@@ -38,9 +41,20 @@ export class StorageManager {
   protected fStorages: Map<string, StorageTypes.Storages> = new Map();
 
   /**
-   * Mounts whose storage failed to initialize, with the error every operation on them rethrows
+   * Mounts whose storage failed to initialize, with the error operations on them
+   * rethrow until a later attempt succeeds
    */
   protected fFailed: Map<string, StorageError> = new Map();
+
+  /**
+   * When each failed mount may be initialized again, `Infinity` while an attempt runs
+   */
+  protected fRetryAt: Map<string, number> = new Map();
+
+  /**
+   * Whether the drivers were closed, after which nothing may open them again
+   */
+  protected fClosed: boolean = false;
 
   /**
    * Whether the mounts present at container flush have been initialized; later
@@ -73,6 +87,7 @@ export class StorageManager {
 
     this.fStorages.set(mountName, { storage: instance, initOptions });
     this.fFailed.delete(mountName);
+    this.fRetryAt.delete(mountName);
     this.registerHealthCheck(mountName, instance, health);
 
     // the storages present at startup are initialized by init(), a later one here
@@ -378,6 +393,8 @@ export class StorageManager {
    */
   @Destroy()
   public async close(): Promise<void> {
+    this.fClosed = true;
+
     await Promise.all([...this.fStorages.entries()].map(([name, { storage }]) => this.closeDriver(name, storage)));
   }
 
@@ -397,8 +414,8 @@ export class StorageManager {
   }
 
   /**
-   * Initializes a mounted storage. A failure is logged and recorded, so every
-   * later operation on the mount fails with it instead of hitting a broken driver.
+   * Initializes a mounted storage. A failure is logged and recorded, so later
+   * operations on the mount fail with it instead of hitting a broken driver.
    * @param {string} name - Name of the mount
    * @param {Storage} storage - The storage to initialize
    * @param {unknown} initOptions - Options to initialize it with
@@ -413,10 +430,53 @@ export class StorageManager {
       const failure = StorageErrors.INIT_FAILED({ name, cause: error });
 
       this.fFailed.set(name, failure);
+      this.fRetryAt.set(name, Date.now() + RETRY_DELAY);
       this.gLogger?.error('Vercube/StorageManager::init', failure);
 
       throw failure;
     }
+  }
+
+  /**
+   * Initializes a failed mount again in the background, so a backend that was
+   * down while the application started does not disable the mount until the next
+   * restart. Driven by use, one attempt at a time; the failure was logged once,
+   * so only the recovery is.
+   * @param {string} name - Name of the failed mount
+   * @returns {Promise<void>} Resolves once the attempt ended, never rejects
+   * @protected
+   */
+  protected async retryMount(name: string): Promise<void> {
+    const mount = this.fStorages.get(name);
+
+    if (!mount || this.fClosed || Date.now() < (this.fRetryAt.get(name) ?? 0)) {
+      return;
+    }
+
+    this.fRetryAt.set(name, Infinity);
+
+    // the mount may have been replaced, or the manager closed, during the attempt
+    const isCurrent = (): boolean => !this.fClosed && this.fStorages.get(name) === mount;
+
+    try {
+      await mount.storage.initialize(mount.initOptions as never);
+    } catch {
+      if (isCurrent()) {
+        this.fRetryAt.set(name, Date.now() + RETRY_DELAY);
+      }
+
+      return;
+    }
+
+    if (!isCurrent()) {
+      await this.closeDriver(name, mount.storage);
+
+      return;
+    }
+
+    this.fFailed.delete(name);
+    this.fRetryAt.delete(name);
+    this.gLogger?.info('Vercube/StorageManager::init', `Storage "${name}" is available again`);
   }
 
   /**
@@ -432,6 +492,8 @@ export class StorageManager {
     const failure = this.fFailed.get(name);
 
     if (failure) {
+      void this.retryMount(name);
+
       throw failure;
     }
 

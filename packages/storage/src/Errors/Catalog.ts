@@ -45,8 +45,8 @@ export const StorageErrors = defineErrorCatalog('VERCUBE_STORAGE', {
   },
   INIT_FAILED: {
     message: ({ name }: Wrapped & { name: string }) => `Failed to initialize storage "${name}"`,
-    why: 'The `initialize()` method of the mounted driver threw, usually because its backend cannot be reached or its options are wrong. The original error is the `cause`. Every later operation on the mount fails with this error.',
-    fix: 'Read the `cause`, then correct the `initOptions` given to `StorageManager.mount()` for that name, or make the backend reachable. Mounting the storage again clears the failure.',
+    why: 'The `initialize()` method of the mounted driver threw, usually because its backend cannot be reached or its options are wrong. The original error is the `cause`. Operations on the mount fail with this error until a later attempt succeeds: using the mount, or checking its health, starts one in the background, at most once a second.',
+    fix: 'Read the `cause`, then correct the `initOptions` given to `StorageManager.mount()` for that name, or make the backend reachable. A backend that comes back needs no restart.',
     create: (message, params: Wrapped & { name: string }) =>
       new StorageError(message, 'initialize', params.cause as Error, { mount: params.name }),
   },

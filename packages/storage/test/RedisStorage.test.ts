@@ -131,7 +131,7 @@ describe('RedisStorage', () => {
     const [client] = state.clients;
 
     expect(client.url).toBe('redis://cache:6379');
-    expect(client.options).toEqual({ lazyConnect: true });
+    expect(client.options).toEqual({ lazyConnect: true, commandTimeout: 2000, maxRetriesPerRequest: 1 });
     expect(client.connect).toHaveBeenCalled();
     expect(storage.client).toBe(client);
 
@@ -333,7 +333,7 @@ describe('RedisStorage', () => {
   it('should scan every master of a cluster', async () => {
     const first = new fake();
     const second = new fake();
-    const cluster = { nodes: vi.fn(() => [first, second]) };
+    const cluster = { nodes: vi.fn(() => [first, second]), options: {} };
 
     first.data.set('vercube:storage:a', '1');
     second.data.set('vercube:storage:b', '2');

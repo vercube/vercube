@@ -46,6 +46,13 @@ const INCREMENT_SHA = createHash('sha1').update(INCREMENT_SCRIPT).digest('hex');
 const SCAN_COUNT = 500;
 
 /**
+ * Limits of the client the storage creates. With the ioredis defaults a command
+ * waits for up to twenty reconnects, or forever on a connection that went
+ * silent, and the request that sent it waits as long.
+ */
+const CLIENT_LIMITS = { commandTimeout: 2000, maxRetriesPerRequest: 1 };
+
+/**
  * Storage keeping values in Redis, shared by every instance of the application.
  *
  * Values are stored as JSON. `setItem` honours `{ ttl }` in seconds, and
@@ -95,7 +102,7 @@ export class RedisStorage implements Storage<RedisStorageOptions | undefined> {
       return;
     }
 
-    const client = new Redis(options?.url ?? 'redis://127.0.0.1:6379', { lazyConnect: true });
+    const client = new Redis(options?.url ?? 'redis://127.0.0.1:6379', { lazyConnect: true, ...CLIENT_LIMITS });
 
     try {
       await client.connect();
@@ -294,14 +301,21 @@ export class RedisStorage implements Storage<RedisStorageOptions | undefined> {
 
     this.fClient = null;
 
-    if (client && this.fOwnsClient) {
+    if (!client || !this.fOwnsClient) {
+      return;
+    }
+
+    try {
       await client.quit();
+    } catch {
+      // Redis is gone: drop the connection, and stop trying to get it back
+      client.disconnect();
     }
   }
 
   /**
    * Walks every key under the prefix once, on every master of a cluster.
-   * @param {Function} visit - Receives each batch of full keys, returns false to stop
+   * @param {Function} visit - Receives each batch of keys as the client takes them, returns false to stop
    * @returns {Promise<void>} Resolves once walked or stopped
    */
   private async scan(visit: (keys: string[]) => boolean): Promise<void> {
@@ -309,14 +323,17 @@ export class RedisStorage implements Storage<RedisStorageOptions | undefined> {
     // SCAN may return a key twice, every caller wants it once
     const seen = new Set<string>();
     const nodes: Redis[] = isCluster(client) ? client.nodes('master') : [client];
-    const match = `${escapeGlob(this.fPrefix)}:*`;
+    // ioredis adds its `keyPrefix` to the keys of a command, but neither to a
+    // SCAN pattern nor off the keys SCAN returns
+    const keyPrefix = String(client.options.keyPrefix ?? '');
+    const match = `${escapeGlob(keyPrefix + this.fPrefix)}:*`;
 
     for (const node of nodes) {
       let cursor = '0';
 
       do {
         const [next, found] = await node.scan(cursor, 'MATCH', match, 'COUNT', SCAN_COUNT);
-        const keys = found.filter((key) => !seen.has(key) && seen.add(key));
+        const keys = found.filter((key) => !seen.has(key) && seen.add(key)).map((key) => key.slice(keyPrefix.length));
 
         cursor = next;
 
