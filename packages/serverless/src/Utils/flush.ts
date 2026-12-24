@@ -12,10 +12,15 @@ import type { App } from '@vercube/core';
  *
  * Costs nothing when no telemetry is installed.
  *
+ * With `telemetry.spans.bodies` on, the span of a request ends once its bodies
+ * have been read, so this resolves no earlier than the response is complete.
+ *
  * @param app - The running application
- * @returns Resolves once the buffers are empty
+ * @param atMost - Longest wait in milliseconds, for a platform that sends the
+ *   response while it is produced. The flush carries on by itself after it.
+ * @returns Resolves once the buffers are empty, or the wait is over
  */
-export async function flushTelemetry(app: App): Promise<void> {
+export async function flushTelemetry(app: App, atMost?: number): Promise<void> {
   const hooks = app.container.getOptional(TelemetryRegistry)?.hooks;
 
   if (!hooks) {
@@ -23,5 +28,16 @@ export async function flushTelemetry(app: App): Promise<void> {
   }
 
   // An exporter that cannot reach its collector must not fail the invocation.
-  await hooks.flush().catch(() => {});
+  const flushed = hooks.flush().catch(() => {});
+
+  if (atMost === undefined) {
+    await flushed;
+
+    return;
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  await Promise.race([flushed, new Promise<void>((resolve) => (timer = setTimeout(resolve, atMost)))]);
+  clearTimeout(timer);
 }

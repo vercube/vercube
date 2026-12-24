@@ -5,12 +5,13 @@ import {
   MeterProvider,
   PeriodicExportingMetricReader,
 } from '@opentelemetry/sdk-metrics';
-import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { RequestContext } from '@vercube/core';
 import { W3CTraceContextPropagator } from './Common/Propagation';
 import { VercubeContextManager } from './Context/VercubeContextManager';
+import { BasicTracerProvider, SimpleSpanProcessor } from './Sdk/Tracing';
 import type { ResourceMetrics } from '@opentelemetry/sdk-metrics';
-import type { ReadableSpan } from '@opentelemetry/sdk-trace-base';
+import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 
 /**
  * A tracer provider that keeps finished spans in memory.

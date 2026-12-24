@@ -6,7 +6,7 @@ import { bootstrapRecorder, BOOTSTRAP_SPAN_NAME } from '../src/Bootstrap/Bootstr
 import { TelemetryPlugin } from '../src/Plugins/TelemetryPlugin';
 import { createTestTelemetry } from '../src/Testing';
 import type { TestTelemetry } from '../src/Testing';
-import type { ReadableSpan } from '@opentelemetry/sdk-trace-base';
+import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 import type { App } from '@vercube/core';
 
 class Repository {

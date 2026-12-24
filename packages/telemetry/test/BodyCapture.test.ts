@@ -1,6 +1,6 @@
 import { context } from '@opentelemetry/api';
 import { Body, Controller, createApp, Get, Post } from '@vercube/core';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TelemetryPlugin } from '../src/Plugins/TelemetryPlugin';
 import { createTestTelemetry } from '../src/Testing';
 import type { TestTelemetry } from '../src/Testing';
@@ -21,6 +21,11 @@ class EchoController {
   @Get('/stream')
   public stream(): Response {
     return new Response(new ReadableStream(), { headers: { 'content-type': 'text/event-stream' } });
+  }
+
+  @Get('/large')
+  public large(): Response {
+    return new Response('x'.repeat(64), { headers: { 'content-type': 'text/plain', 'content-length': '64' } });
   }
 
   @Get('/binary')
@@ -148,6 +153,41 @@ describe('request body capture', () => {
     expect(event['body.truncated']).toBe(true);
     expect(event['body.size']).toBe(payload.length);
     expect((event['body.text'] as string).length).toBeLessThanOrEqual(32);
+  });
+
+  it('does not copy a body declared larger than the limit, as the copy would keep all of it in memory', async () => {
+    const cloneRequest = vi.spyOn(Request.prototype, 'clone');
+    const cloneResponse = vi.spyOn(Response.prototype, 'clone');
+
+    try {
+      const response = await app.fetch(new Request('http://localhost/echo/large'));
+
+      await app.fetch(
+        new Request('http://localhost/echo/form', {
+          method: 'POST',
+          headers: { 'content-type': 'text/plain', 'content-length': '64' },
+          body: 'x'.repeat(64),
+        }),
+      );
+      await telemetry.settle();
+
+      expect(cloneRequest).not.toHaveBeenCalled();
+      // the small response of the second request is the only body worth a copy
+      expect(cloneResponse).toHaveBeenCalledTimes(1);
+      expect(await response.text()).toHaveLength(64);
+    } finally {
+      cloneRequest.mockRestore();
+      cloneResponse.mockRestore();
+    }
+
+    expect(bodyEvent('GET /echo/large', 'http.response.body')).toMatchObject({
+      'body.omitted': 'too-large',
+      'body.size': 64,
+    });
+    expect(bodyEvent('POST /echo/form', 'http.request.body')).toMatchObject({
+      'body.omitted': 'too-large',
+      'body.size': 64,
+    });
   });
 
   it('never reads a server-sent-events body', async () => {
