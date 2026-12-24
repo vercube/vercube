@@ -898,10 +898,10 @@ export class RequestHandler {
     return this.advance({
       request,
       route,
-      // Only `@Response()` and a custom resolver hand the intermediate response
-      // to code that may expect a real one. Everything else gets by with a
-      // stand-in that costs nothing until a header is set on it.
-      response: route.data.observesResponse === false ? createPendingResponse() : this.createInitialResponse(),
+      // A stand-in that costs nothing until a header is set on it, and the
+      // same object until the request is answered: `@Response()` or a
+      // middleware may keep it and write to it at any point before that.
+      response: createPendingResponse(),
       stage: STAGE_BEFORE,
       index: 0,
       values: EMPTY_VALUES,
@@ -1102,8 +1102,9 @@ export class RequestHandler {
     }
 
     if (result instanceof Response) {
-      // the hook answers in place of the handler, whose result is not sent
-      discardResult(state.result);
+      // the hook answers in place of the handler, whose result is not sent,
+      // unless the hook passed it on or built its answer around the same body
+      discardResult(state.result, result);
 
       return mergeResponseHeaders(result, state.response, false);
     }
@@ -1118,7 +1119,8 @@ export class RequestHandler {
    *
    * Static actions were folded when the route was registered. As long as no
    * middleware changed the response before them, what they make of it is known,
-   * and the response is replaced by one that starts from there.
+   * and the response goes on from there. It stays the same object: a middleware
+   * that kept it from `onRequest` may still write to it.
    *
    * @param {Pipeline} state - The request and how far it got
    * @returns {void}
@@ -1134,7 +1136,7 @@ export class RequestHandler {
     const fixed = state.route.data.staticResponse;
 
     if (fixed !== undefined && isUntouched(state.response)) {
-      state.response = createPendingResponse(fixed);
+      state.response.fixed = fixed;
 
       return;
     }
@@ -1161,7 +1163,8 @@ export class RequestHandler {
     // A response of the handler's own gets the headers middlewares and actions
     // set on the intermediate one.
     if (result instanceof Response) {
-      return mergeResponseHeaders(result, response);
+      // the handler may also return the intermediate response it was handed
+      return mergeResponseHeaders(result instanceof PendingResponse ? result.toResponse() : result, response);
     }
 
     // A stream is answered like a response of the handler's own, except that it
@@ -1571,19 +1574,16 @@ export class RequestHandler {
     } else if (response !== null) {
       const responseInit = response as ResponseInit;
 
+      if (fakeResponse instanceof PendingResponse) {
+        fakeResponse.apply(responseInit);
+
+        return fakeResponse;
+      }
+
       // Merge the init headers into the ones set so far instead of replacing them
       const headers = new Headers(fakeResponse.headers);
-      if (responseInit?.headers) {
-        for (const [key, value] of new Headers(responseInit.headers)) {
-          if (key === 'set-cookie') {
-            headers.append(key, value);
-          } else if (key === 'vary') {
-            headers.set(key, mergeVary(headers.get(key) ?? '', value));
-          } else {
-            headers.set(key, value);
-          }
-        }
-      }
+
+      mergeHeadersInit(headers, responseInit?.headers);
 
       // override fake response before pass it to the args
       fakeResponse = new FastResponse(undefined, {
@@ -1615,6 +1615,30 @@ function withAllow(response: Response, allow: string): Response {
     return response;
   } catch {
     return mergeResponseHeaders(response, new FastResponse(undefined, { headers: { allow } }), false);
+  }
+}
+
+/**
+ * Merges the headers of a response init into the ones set so far: `Set-Cookie`
+ * is added, `Vary` is merged per token and anything else is replaced.
+ *
+ * @param {Headers} headers - The headers to change
+ * @param {HeadersInit} [init] - The headers to merge in
+ * @returns {void}
+ */
+function mergeHeadersInit(headers: Headers, init?: HeadersInit): void {
+  if (!init) {
+    return;
+  }
+
+  for (const [key, value] of new Headers(init)) {
+    if (key === 'set-cookie') {
+      headers.append(key, value);
+    } else if (key === 'vary') {
+      headers.set(key, mergeVary(headers.get(key) ?? '', value));
+    } else {
+      headers.set(key, value);
+    }
   }
 }
 
@@ -1655,30 +1679,33 @@ interface Pipeline {
 }
 
 /**
- * The intermediate response of a route nothing takes a real one from.
+ * The intermediate response of a request, from its first middleware to its answer.
  *
- * Middlewares and actions read its status and set headers on it, and that is
- * all they do with it, so it holds a status and creates its `Headers` the first
- * time something asks for them. Until then the final response can be built from
- * a shared init, which is what makes a middleware that only looks at the
- * request nearly free. Creating a `Response` per request for this costs more
- * than everything else the pipeline does on Bun.
+ * Middlewares, actions and a handler with `@Response()` read its status and set
+ * headers on it, and that is all they do with it, so it holds a status and
+ * creates its `Headers` the first time something asks for them. A status one of
+ * them picks is written to it as well, where a real response would have to be
+ * replaced by a new one, and what is set on a kept reference would be lost.
  *
- * It answers `instanceof Response`, but has no body to read or clone.
+ * As long as nothing touched it, the final response is built from a shared
+ * init, which is what makes a middleware that only looks at the request nearly
+ * free. Creating a `Response` per request for this costs more than everything
+ * else the pipeline does on Bun.
+ *
+ * It answers `instanceof Response`, and its methods act on a real response made
+ * from it, as the ones it inherits refuse an object that is not one.
  */
 class PendingResponse {
   /** The folded static actions this response starts from, if any. */
-  public readonly fixed: RouterTypes.StaticResponse | undefined;
+  public fixed: RouterTypes.StaticResponse | undefined = undefined;
 
   private fHeaders: Headers | undefined = undefined;
+  private fStatus: number | undefined = undefined;
+  private fStatusText: string | undefined = undefined;
 
-  constructor(fixed: RouterTypes.StaticResponse | undefined) {
-    this.fixed = fixed;
-  }
-
-  /** Whether anything asked for the headers, and so may have changed them. */
+  /** Whether a status was picked, or anything asked for the headers and so may have changed them. */
   public get touched(): boolean {
-    return this.fHeaders !== undefined;
+    return this.fHeaders !== undefined || this.fStatus !== undefined || this.fStatusText !== undefined;
   }
 
   public get headers(): Headers {
@@ -1686,11 +1713,11 @@ class PendingResponse {
   }
 
   public get status(): number {
-    return this.fixed === undefined ? 200 : this.fixed.source.status;
+    return this.fStatus ?? this.fixed?.source.status ?? 200;
   }
 
   public get statusText(): string {
-    return this.fixed === undefined ? 'OK' : this.fixed.source.statusText;
+    return this.fStatusText ?? this.fixed?.source.statusText ?? 'OK';
   }
 
   public get ok(): boolean {
@@ -1718,10 +1745,56 @@ class PendingResponse {
   }
 
   /**
+   * Merges what a middleware or an action returned into this response.
+   *
+   * @param {ResponseInit} init - The status and headers to apply
+   * @returns {void}
+   */
+  public apply(init: ResponseInit): void {
+    this.fStatus = init.status ?? this.fStatus;
+    this.fStatusText = init.statusText ?? this.fStatusText;
+
+    if (init.headers) {
+      mergeHeadersInit(this.headers, init.headers);
+    }
+  }
+
+  /**
    * @returns {Response} A real response with this status and these headers
    */
   public toResponse(): Response {
     return new FastResponse(null, { status: this.status, statusText: this.statusText, headers: this.headers });
+  }
+
+  /**
+   * @returns {Response} A real response of its own: what is set on it does not reach this one
+   */
+  public clone(): Response {
+    return new Response(null, { status: this.status, statusText: this.statusText, headers: this.headers });
+  }
+
+  public text(): Promise<string> {
+    return this.clone().text();
+  }
+
+  public json(): Promise<unknown> {
+    return this.clone().json();
+  }
+
+  public arrayBuffer(): Promise<ArrayBuffer> {
+    return this.clone().arrayBuffer();
+  }
+
+  public bytes(): Promise<Uint8Array> {
+    return this.clone().bytes();
+  }
+
+  public blob(): Promise<Blob> {
+    return this.clone().blob();
+  }
+
+  public formData(): Promise<FormData> {
+    return this.clone().formData();
   }
 }
 
@@ -1729,18 +1802,17 @@ class PendingResponse {
 Object.setPrototypeOf(PendingResponse.prototype, Response.prototype);
 
 /**
- * Creates the intermediate response of a route nothing takes a real one from.
+ * Creates the intermediate response of a request.
  *
- * @param {RouterTypes.StaticResponse} [fixed] - The folded static actions to start from
  * @returns {Response} The stand-in
  */
-function createPendingResponse(fixed?: RouterTypes.StaticResponse): Response {
-  return new PendingResponse(fixed) as unknown as Response;
+function createPendingResponse(): Response {
+  return new PendingResponse() as unknown as Response;
 }
 
 /**
  * Whether an intermediate response is still what the pipeline created: no
- * middleware or action replaced it, and nothing asked for its headers.
+ * middleware or action replaced it or picked a status, and nothing asked for its headers.
  *
  * @param {Response} response - The intermediate response
  * @returns {boolean} True when nothing can have changed it
@@ -1849,9 +1921,10 @@ function createStreamResponse(stream: ReadableStream<Uint8Array>, status: number
  * otherwise stay open, with its generator paused and its timers running.
  *
  * @param {unknown} result - What the handler returned, if it ran
+ * @param {Response} [answer] - What is sent instead; a body it shares with the result is left alone
  * @returns {void}
  */
-function discardResult(result: unknown): void {
+function discardResult(result: unknown, answer?: Response): void {
   if (typeof result !== 'object' || result === null) {
     return;
   }
@@ -1859,7 +1932,7 @@ function discardResult(result: unknown): void {
   try {
     const stream = result instanceof Response ? result.body : result;
 
-    if (stream instanceof ReadableStream && !stream.locked) {
+    if (stream instanceof ReadableStream && !stream.locked && stream !== answer?.body) {
       stream.cancel().catch(() => {});
     }
   } catch {
