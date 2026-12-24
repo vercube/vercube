@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { parseSync } from 'oxc-parser';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathe';
 import { glob } from 'tinyglobby';
+import { parseRouteParams } from './Ast';
 import { ScanErrors } from './Errors/Catalog';
 import { GLOB_SCAN_PATTERN } from './Scan';
 import { dependsOn, frameworkModuleNames, listsItself, UMBRELLA_PACKAGE } from './Umbrella';
@@ -132,9 +133,6 @@ const RESERVED = new Set(['RouteDef', 'VercubeRoutes']);
 
 /** A `Controller(` call, allowing for whitespace and an alias such as `HttpController(`. */
 const CONTROLLER_CALL = /Controller\s*\(|\bController\s+as\s/;
-
-/** `:name` and `**:name` segments of a route template. */
-const SEGMENT = /(?:\*\*)?:(\w+)/g;
 
 /**
  * Picks the name each controller is imported as. The file's own names cannot be
@@ -1084,7 +1082,9 @@ function describeArgs(
   let body: number | undefined;
   let form: number | undefined;
 
-  for (const [, name] of path.matchAll(SEGMENT)) {
+  const placeholders = parseRouteParams(path);
+
+  for (const { name } of placeholders) {
     param[name] = null;
   }
 
@@ -1113,6 +1113,18 @@ function describeArgs(
   };
 
   record('param', param);
+
+  const optional = placeholders.filter((placeholder) => placeholder.optional).map(({ name }) => name);
+
+  if (optional.length > 0) {
+    parts.push(
+      `optional: ${optional
+        .sort()
+        .map((name) => `'${name}'`)
+        .join(' | ')}`,
+    );
+  }
+
   record('query', query);
 
   if (queries !== undefined) {

@@ -162,7 +162,39 @@ export class AccountController {
 }
 
 /** The route map the generator writes for the controllers above, by hand. */
+/** Templates with expressions, modifiers and wildcards. */
+@Controller('/templates')
+export class TemplatesController {
+  @Get('/number/:id([0-9]+)')
+  public number(@Param('id') id: string): { id: string } {
+    return { id };
+  }
+
+  @Get('/optional/:lang?/page/:id?')
+  public optional(@Param('lang') lang: 'en' | 'pl' | undefined, @Param('id') id?: string): { lang?: string; id?: string } {
+    return { lang, id };
+  }
+
+  @Get('/some/:path+')
+  public some(@Param('path') path: string): { path: string } {
+    return { path };
+  }
+
+  @Get('/any/*')
+  public any(@Param('0') path?: string): { path?: string } {
+    return { path };
+  }
+}
+
 export interface TestRoutes {
+  'GET /templates/number/:id([0-9]+)': RouteDef<TemplatesController, 'number', { param: { id: 0 } }>;
+  'GET /templates/optional/:lang?/page/:id?': RouteDef<
+    TemplatesController,
+    'optional',
+    { param: { lang: 0; id: 1 }; optional: 'lang' | 'id' }
+  >;
+  'GET /templates/some/:path+': RouteDef<TemplatesController, 'some', { param: { path: 0 } }>;
+  'GET /templates/any/*': RouteDef<TemplatesController, 'any', { param: { '0': 0 }; optional: '0' }>;
   'GET /users/:id': RouteDef<UserController, 'getUser', { param: { id: 0 }; throws: { 404: NotFoundError } }>;
   'HEAD /users/:id': RouteDef<UserController, 'getUser', { param: { id: 0 }; throws: { 404: NotFoundError } }>;
   'GET /users': RouteDef<UserController, 'list', { query: { page: 0; tag: 1; sort: 2 } }>;
