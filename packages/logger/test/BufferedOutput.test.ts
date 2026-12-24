@@ -10,6 +10,8 @@ function nextTurn(): Promise<void> {
   return new Promise((done) => setImmediate(done));
 }
 
+const decoder = new TextDecoder();
+
 describe('BufferedOutput', () => {
   let stdout: ReturnType<typeof vi.spyOn>;
   let stderr: ReturnType<typeof vi.spyOn>;
@@ -77,7 +79,7 @@ describe('BufferedOutput', () => {
   });
 
   it('writes synchronously when the process exits', () => {
-    const writeSync = vi.fn();
+    const writeSync = vi.fn((_fd: number, chunk: Uint8Array) => chunk.byteLength);
     const getBuiltinModule = vi.spyOn(process, 'getBuiltinModule').mockReturnValue({ writeSync } as never);
     const once = vi.spyOn(process, 'once');
     const output = new BufferedOutput();
@@ -91,8 +93,10 @@ describe('BufferedOutput', () => {
     onExit();
 
     expect(getBuiltinModule).toHaveBeenCalledWith('node:fs');
-    expect(writeSync).toHaveBeenCalledWith(process.stdout.fd, 'last words\n');
-    expect(writeSync).toHaveBeenCalledWith(process.stderr.fd, 'last error\n');
+    expect(writeSync.mock.calls.map(([fd, chunk]) => [fd, decoder.decode(chunk)])).toEqual([
+      [process.stdout.fd, 'last words\n'],
+      [process.stderr.fd, 'last error\n'],
+    ]);
     expect(stdout).not.toHaveBeenCalled();
 
     // installed once, however many lines are written
@@ -103,7 +107,7 @@ describe('BufferedOutput', () => {
   it('falls back to the stream when a synchronous write is refused', () => {
     vi.spyOn(process, 'getBuiltinModule').mockReturnValue({
       writeSync: () => {
-        throw new Error('EAGAIN');
+        throw new Error('EBADF');
       },
     } as never);
 
@@ -112,7 +116,60 @@ describe('BufferedOutput', () => {
     output.write('info', 'kept');
     output.flushSync();
 
-    expect(stdout).toHaveBeenCalledWith('kept\n', expect.any(Function));
+    expect(decoder.decode(stdout.mock.calls[0][0] as Uint8Array)).toBe('kept\n');
+  });
+
+  it('goes on until a pipe that is full has taken everything', () => {
+    const written: string[] = [];
+    let attempts = 0;
+
+    vi.spyOn(process, 'getBuiltinModule').mockReturnValue({
+      writeSync: (_fd: number, chunk: Uint8Array): number => {
+        attempts++;
+
+        // full every other time, and never taking more than three bytes
+        if (attempts % 2 === 0) {
+          throw Object.assign(new Error('resource temporarily unavailable'), { code: 'EAGAIN' });
+        }
+
+        written.push(decoder.decode(chunk.subarray(0, 3)));
+
+        return Math.min(3, chunk.byteLength);
+      },
+    } as never);
+
+    const output = new BufferedOutput();
+
+    output.write('info', 'last words');
+    output.flushSync();
+
+    expect(written.join('')).toBe('last words\n');
+    expect(stdout).not.toHaveBeenCalled();
+  });
+
+  it('gives up on a pipe nobody reads and hands the rest to the stream', () => {
+    let taken = false;
+
+    vi.spyOn(process, 'getBuiltinModule').mockReturnValue({
+      writeSync: (): number => {
+        if (!taken) {
+          taken = true;
+
+          return 5;
+        }
+
+        throw Object.assign(new Error('resource temporarily unavailable'), { code: 'EAGAIN' });
+      },
+    } as never);
+
+    const output = new BufferedOutput();
+    const started = Date.now();
+
+    output.write('info', 'last words');
+    output.flushSync();
+
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(decoder.decode(stdout.mock.calls[0][0] as Uint8Array)).toBe('words\n');
   });
 
   it('falls back to the stream where there is no synchronous write', () => {

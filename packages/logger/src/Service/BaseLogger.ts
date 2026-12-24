@@ -1,8 +1,8 @@
-import { drainPlugin, enricherPlugin, initLogger, log } from 'evlog';
+import { drainPlugin, enricherPlugin, initLogger as initEvlog, log } from 'evlog';
 import { Logger } from '../Common/Logger';
 import { BufferedOutput } from './BufferedOutput';
 import type { LoggerTypes } from '../Types/LoggerTypes';
-import type { EvlogPlugin } from 'evlog';
+import type { EvlogPlugin, LoggerConfig } from 'evlog';
 
 /**
  * Default {@link Logger} implementation backed by evlog (https://evlog.dev).
@@ -135,13 +135,15 @@ export class BaseLogger extends Logger {
    * @private
    */
   private apply(): void {
-    const { logLevel, plugins, buffered, ...config } = this.fOptions;
+    const { logLevel, plugins, buffered: _buffered, ...config } = this.fOptions;
     const registered = plugins ? [...plugins, ...this.fPlugins] : this.fPlugins;
 
-    if (buffering && buffered !== false && writesStructuredOutput(config)) {
+    configuredElsewhere = false;
+
+    if (this.collectsOutput()) {
       // evlog stops writing to the console and the output plugin, registered
       // last so every other plugin has seen the event, writes instead
-      initLogger({
+      initEvlog({
         ...config,
         minLevel: logLevel ?? config.minLevel,
         silent: true,
@@ -151,11 +153,22 @@ export class BaseLogger extends Logger {
       return;
     }
 
-    initLogger({
+    initEvlog({
       ...config,
       minLevel: logLevel ?? config.minLevel,
       plugins: registered,
     });
+  }
+
+  /**
+   * Whether the output of this configuration is collected at the moment, see
+   * {@link BaseLogger.bufferOutput}.
+   *
+   * @returns True when the output plugin writes instead of evlog
+   * @private
+   */
+  private collectsOutput(): boolean {
+    return buffering && this.fOptions.buffered !== false && writesStructuredOutput(this.fOptions);
   }
 
   /**
@@ -164,18 +177,24 @@ export class BaseLogger extends Logger {
    * alone.
    *
    * evlog keeps one configuration per process, so this applies to every logger
-   * in it.
+   * in it. A configuration the application set itself with `initLogger()` is
+   * kept: its drain and its redaction are not known here, so taking the output
+   * over would lose them.
    *
    * @param enabled - False to go back to one write per event
    */
   public override bufferOutput(enabled: boolean = true): void {
+    const collected = this.collectsOutput();
+
     buffering = enabled && BufferedOutput.supported();
 
     if (!buffering) {
       output.flush();
     }
 
-    this.apply();
+    if (!configuredElsewhere && collected !== this.collectsOutput()) {
+      this.apply();
+    }
   }
 
   /**
@@ -324,6 +343,20 @@ export class BaseLogger extends Logger {
 
 /** Whether console output is collected, see {@link BaseLogger.bufferOutput}. */
 let buffering = false;
+
+/** Whether the configuration in effect came from {@link initLogger} and not from a logger. */
+let configuredElsewhere = false;
+
+/**
+ * Configures evlog directly, past the logger of the application. The last call
+ * wins, {@link BaseLogger.configure} included.
+ *
+ * @param config - The evlog configuration
+ */
+export function initLogger(config?: LoggerConfig): void {
+  configuredElsewhere = true;
+  initEvlog(config);
+}
 
 /** The collected output of this process. */
 const output = new BufferedOutput();

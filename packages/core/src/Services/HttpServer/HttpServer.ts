@@ -11,6 +11,7 @@ import { ErrorHandlerProvider } from '../ErrorHandler/ErrorHandlerProvider';
 import { RequestHandler } from '../Router/RequestHandler';
 import { Router } from '../Router/Router';
 import { StaticRequestHandler } from '../Router/StaticRequestHandler';
+import { ResponseSecurityHeaders } from '../SecurityHeaders/ResponseSecurityHeaders';
 import { TelemetryRegistry } from '../Telemetry/TelemetryRegistry';
 import type { ConfigTypes } from '../../Types/ConfigTypes';
 import type { TelemetryTypes } from '../../Types/TelemetryTypes';
@@ -119,6 +120,20 @@ export class HttpServer {
   private fRouteCors: ResponseCors | undefined;
 
   /**
+   * Adds the security headers, `null` while `securityHeaders` is off.
+   * @private
+   */
+  private fSecurityHeaders: ResponseSecurityHeaders | null = null;
+
+  /**
+   * The same for the routes that turn the headers on with
+   * `@SecurityHeaders()` while the setting is off. Created with the first
+   * such request.
+   * @private
+   */
+  private fRouteSecurityHeaders: ResponseSecurityHeaders | undefined;
+
+  /**
    * Whether the server is bound and accepting connections. False before
    * `listen()`, once `close()` began, and when the application is driven
    * through `app.fetch()` alone.
@@ -181,6 +196,7 @@ export class HttpServer {
 
     this.fCompressor = compressor;
     this.fCors = ResponseCors.create(config.cors);
+    this.fSecurityHeaders = ResponseSecurityHeaders.create(config.securityHeaders);
     this.gStaticRequestHandler.setPrecompressed(compressor?.precompressed ? (header) => compressor.accepted(header) : null);
 
     this.fServer = serve({
@@ -293,10 +309,12 @@ export class HttpServer {
    * @private
    */
   public handleRequest(request: Request): Response | Promise<Response> {
-    // read once: with compression and CORS off these comparisons are all a
-    // request pays for them
+    // read once: with compression, CORS and the security headers off these
+    // comparisons are all a request pays for them
     const compressor = this.fCompressor;
     const cors = this.fCors;
+    const securityHeaders = this.fSecurityHeaders;
+    let routeSecurityHeaders: ConfigTypes.SecurityHeadersOptions | false | undefined;
 
     try {
       const pathname = getRequestPathname(request);
@@ -304,23 +322,31 @@ export class HttpServer {
 
       if (route) {
         const routeCors = route.data.cors;
+        routeSecurityHeaders = route.data.securityHeaders;
+
         let response = this.gRequestHandler.handleRequest(request, route);
 
         if (compressor !== null && route.data.compression !== false) {
           response = this.compressed(compressor.apply(request, response, route.data.compression));
         }
 
-        // off for the application, and the route did not turn it on
-        if (cors === null && !routeCors) {
-          return response;
+        // skipped while it is off for the application and the route did not turn it on
+        if (cors !== null || routeCors) {
+          response = (cors ?? this.routeCors).apply(request, response, routeCors);
         }
 
-        return (cors ?? this.routeCors).apply(request, response, routeCors);
+        if (securityHeaders !== null || routeSecurityHeaders) {
+          response = (securityHeaders ?? this.routeSecurityHeaders).apply(request, response, routeSecurityHeaders);
+        }
+
+        return response;
       }
 
       // handle preflight request
       if (request.method === 'OPTIONS') {
-        return this.handleOptions(request, pathname);
+        const response = this.handleOptions(request, pathname);
+
+        return securityHeaders === null ? response : securityHeaders.apply(request, response);
       }
 
       // no route matched - static assets and the SPA fallback are the slow path
@@ -334,11 +360,23 @@ export class HttpServer {
         response = this.compressed(compressor.apply(request, response));
       }
 
-      return cors === null ? response : cors.apply(request, response);
-    } catch (error) {
-      const response = this.handleError(error);
+      if (cors !== null) {
+        response = cors.apply(request, response);
+      }
 
-      return cors === null ? response : cors.apply(request, response);
+      return securityHeaders === null ? response : securityHeaders.apply(request, response);
+    } catch (error) {
+      let response = this.handleError(error);
+
+      if (cors !== null) {
+        response = cors.apply(request, response);
+      }
+
+      if (securityHeaders !== null || routeSecurityHeaders) {
+        response = (securityHeaders ?? this.routeSecurityHeaders).apply(request, response, routeSecurityHeaders);
+      }
+
+      return response;
     }
   }
 
@@ -388,6 +426,17 @@ export class HttpServer {
    */
   private get routeCors(): ResponseCors {
     return (this.fRouteCors ??= new ResponseCors());
+  }
+
+  /**
+   * The security headers of routes that turn them on while `securityHeaders`
+   * is off.
+   *
+   * @returns {ResponseSecurityHeaders} A handler without headers of its own
+   * @private
+   */
+  private get routeSecurityHeaders(): ResponseSecurityHeaders {
+    return (this.fRouteSecurityHeaders ??= new ResponseSecurityHeaders());
   }
 
   /**
