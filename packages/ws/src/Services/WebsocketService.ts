@@ -548,8 +548,11 @@ export class WebsocketService {
       },
       close: (peer: WSPeer, details: WebsocketTypes.CloseDetails) => this.handleClose(peer, details),
       error: async (peer: WSPeer, error: WSError) => {
+        // Never the peer itself: it holds the upgrade request, so the session
+        // cookie of the client would be written to the log.
         this.gLogger?.error('WebsocketService::initialize', `Error: ${error.message}`, {
-          peer,
+          peer: peer.id,
+          namespace: this.resolvePattern(peer),
         });
 
         await this.runLifecycle(WebsocketTypes.HandlerAction.ERROR, peer, error);
