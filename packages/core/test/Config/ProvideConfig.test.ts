@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Controller, createApp, Get, loadVercubeConfig, provideConfig, RuntimeConfig } from '../../src';
 
 @Controller('/provided')
@@ -58,6 +58,29 @@ describe('provideConfig()', () => {
       expect((await loadVercubeConfig({}, { cwd })).server?.port).toBe(3000);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('gets the mode from the NODE_ENV of the moment, set after the framework was imported', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vercube-mode-'));
+
+    try {
+      for (const options of [undefined, { configFile: false }, { cwd: root }] as const) {
+        provideConfig(options === undefined ? { logLevel: 'error' } : undefined);
+
+        vi.stubEnv('NODE_ENV', 'production');
+        expect(await loadVercubeConfig({}, options)).toMatchObject({ production: true, dev: false });
+
+        vi.stubEnv('NODE_ENV', undefined);
+        expect(await loadVercubeConfig({}, options)).toMatchObject({ production: false, dev: true });
+      }
+
+      // `.env` is for the application: it did not switch the mode before, and does not now
+      writeFileSync(join(root, '.env'), 'NODE_ENV=production');
+      expect(await loadVercubeConfig({}, { cwd: root })).toMatchObject({ production: false, dev: true });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

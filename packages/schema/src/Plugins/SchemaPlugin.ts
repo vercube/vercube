@@ -24,7 +24,7 @@ import type { App } from '@vercube/core';
  * import { createApp } from '@vercube/core';
  * import { SchemaPlugin } from '@vercube/schema';
  *
- * const app = createApp({
+ * const app = await createApp({
  *   setup: async (app) => {
  *     app.addPlugin(SchemaPlugin);
  *   }

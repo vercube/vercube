@@ -63,6 +63,8 @@ export async function loadVercubeConfig(
   options?: LoadVercubeConfigOptions,
 ): Promise<ConfigTypes.Config> {
   const cwd = options?.cwd ?? process.cwd();
+  // copied here, so the mode does not depend on what `.env` sets below
+  const defaults: ConfigTypes.Config = { ...defaultConfig };
 
   // A configuration that was handed over stands in for the file. An explicit
   // `cwd` still reads from disk: the caller named where the file is.
@@ -72,21 +74,21 @@ export async function loadVercubeConfig(
       : ((globalThis as Record<symbol, unknown>)[PROVIDED_CONFIG] as ConfigTypes.Config | undefined);
 
   if (provided !== undefined) {
-    const merged = defu(overrides ?? {}, provided, defaultConfig) as ConfigTypes.Config;
+    const merged = defu(overrides ?? {}, provided, defaults) as ConfigTypes.Config;
 
     return applyVercubePluginHooks(merged, {
       cwd,
-      dev: merged.dev ?? defaultConfig.dev,
-      production: merged.production ?? defaultConfig.production,
+      dev: merged.dev ?? defaults.dev,
+      production: merged.production ?? defaults.production,
       command: options?.command,
     });
   }
 
   if (options?.configFile === false) {
-    return applyVercubePluginHooks(defu(overrides ?? {}, defaultConfig) as ConfigTypes.Config, {
+    return applyVercubePluginHooks(defu(overrides ?? {}, defaults) as ConfigTypes.Config, {
       cwd,
-      dev: overrides?.dev ?? defaultConfig.dev,
-      production: overrides?.production ?? defaultConfig.production,
+      dev: overrides?.dev ?? defaults.dev,
+      production: overrides?.production ?? defaults.production,
       command: options?.command,
     });
   }
@@ -100,7 +102,7 @@ export async function loadVercubeConfig(
     dotenv: overrides?.c12?.dotenv ?? true,
     rcFile: false,
     globalRc: false,
-    defaults: defaultConfig,
+    defaults,
     cwd,
     ...(options?.import ? { import: options.import } : {}),
   });

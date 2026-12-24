@@ -116,6 +116,32 @@ describe('Netlify adapter', () => {
     expect(app.container.get(HttpServer).compressionEncodings).toEqual([]);
   });
 
+  it('runs the startup hooks once, whether the entry listens or not', async () => {
+    vi.stubEnv('VERCUBE_LISTEN', '0');
+
+    try {
+      for (const listens of [true, false]) {
+        const app = await createNetlifyApp();
+        const hook = vi.fn<() => void>();
+
+        app.onStart(hook);
+
+        if (listens) {
+          await app.listen();
+        }
+
+        const handler = toServerlessHandler(app);
+
+        await Promise.all([handler(request('/where'), {}), handler(request('/where'), {})]);
+
+        expect(hook).toHaveBeenCalledTimes(1);
+        expect(app.state).toBe('ready');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('creates the application on the first request when given a function, once', async () => {
     const create = vi.fn(() => createNetlifyApp());
     const handler = toServerlessHandler(create);

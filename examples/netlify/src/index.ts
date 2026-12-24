@@ -10,9 +10,7 @@ provideConfig(config);
 const app: App = await createApp();
 app.container.expand(useContainer);
 
-// only when this file is what was started: a Netlify Function imports it
-if (import.meta.main) {
-  await app.listen();
-}
+// `vercube dev` needs it, and it binds nothing in a function
+await app.listen();
 
 export const netlify: NetlifyHandler = toServerlessHandler(app);

@@ -95,11 +95,17 @@ export type NetlifyHandler = (request: Request, context?: object) => Promise<Res
  * export const netlify: NetlifyHandler = toServerlessHandler(app);
  *
  * // netlify/functions/api.mts
- * import { netlify } from '../../dist/index.mjs';
+ * process.env.NODE_ENV ??= process.env.NETLIFY_DEV ? 'development' : 'production';
+ *
+ * const { netlify } = await import('../../dist/index.mjs');
  *
  * export default netlify;
  * export const config = { path: '/*', preferStatic: true };
  * ```
+ *
+ * Netlify sets no `NODE_ENV` for a function, and an application that finds none
+ * runs in development mode, which answers errors with their message. The
+ * startup hooks (`app.onStart()`) have run before the first request is answered.
  *
  * Pass a function instead of the application to create it on the first
  * request.
@@ -115,6 +121,9 @@ export function toServerlessHandler(app: App | (() => MaybePromise<App>)): Netli
 
     // Netlify's CDN compresses responses, and negotiates the encoding itself
     instance.container.get(HttpServer).disableCompression();
+
+    // runs once, whether the entry called `app.listen()` or not
+    await instance.start();
 
     return instance;
   };
