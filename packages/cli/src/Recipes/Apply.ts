@@ -46,6 +46,8 @@ export async function applyRecipes(
   const { recipes, implied } = resolveRecipes(selected, catalog, resolvedAnswers);
   const ids = new Set(recipes.map((recipe) => recipe.id));
 
+  assertCombinable(recipes);
+
   for (const recipe of recipes) {
     const reason = recipe.unsupported?.(project);
 
@@ -92,6 +94,23 @@ export async function applyRecipes(
     notes: since(after.notes, before.notes),
     builds: since(after.builds, before.builds),
   };
+}
+
+/**
+ * Fails when one of the recipes rules another one out.
+ *
+ * @param {RecipeTypes.Recipe[]} recipes - The recipes to apply together
+ * @returns {void}
+ * @throws {RecipeError} With the reason, on the first pair that does not go together
+ */
+export function assertCombinable(recipes: RecipeTypes.Recipe<any>[]): void {
+  for (const { excludes = {} } of recipes) {
+    const excluded = recipes.find((recipe) => excludes[recipe.id]);
+
+    if (excluded) {
+      throw CliErrors.RECIPE_UNSUPPORTED({ label: excluded.label, reason: excludes[excluded.id] });
+    }
+  }
 }
 
 /**

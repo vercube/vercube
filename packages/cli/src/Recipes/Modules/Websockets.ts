@@ -1,4 +1,5 @@
 import { defineRecipe } from '../Apply';
+import { excludedFromWorker } from './Cloudflare';
 
 const GATEWAY = `import { Inject } from '@vercube/di';
 import { $WebsocketService, Emit, Message, Namespace } from '@vercube/ws';
@@ -26,6 +27,7 @@ export const websocketsRecipe = defineRecipe({
   id: 'ws',
   label: 'WebSockets',
   hint: 'real-time gateways',
+  unsupported: (project) => excludedFromWorker(project, 'ws'),
   apply: ({ project }) => {
     project.addDependencies({ '@vercube/ws': 'latest' });
     project.addPlugin({ name: 'WebsocketPlugin', from: '@vercube/ws' });

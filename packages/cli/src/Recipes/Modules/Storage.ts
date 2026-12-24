@@ -54,6 +54,9 @@ export default class FilesController {
 }
 `;
 
+/** The class each driver is mounted as. */
+const DRIVERS: Record<string, string> = { memory: 'MemoryStorage', redis: 'RedisStorage', s3: 'S3Storage' };
+
 export const storageRecipe = defineRecipe<{ driver: string }>({
   id: 'storage',
   label: 'Storage',
@@ -78,7 +81,23 @@ export const storageRecipe = defineRecipe<{ driver: string }>({
     project.createFile('src/controller/FilesController.ts', CONTROLLER);
     project.bind({ name: 'StorageManager', from: '@vercube/storage' });
 
-    if (answers.driver === 'redis') {
+    // A second mount would take over from the one the application has, and its
+    // data with it. Memory is also the answer nobody gave: it never replaces
+    // another driver.
+    const mounted = project.mountedStorage();
+    const isKept = mounted !== null && (answers.driver === 'memory' || mounted === DRIVERS[answers.driver]);
+
+    if (mounted !== null && mounted !== DRIVERS[answers.driver]) {
+      project.note(
+        isKept
+          ? `Kept the storage src/boot/Container.ts already mounts${mounted && ` (${mounted})`}`
+          : `${DRIVERS[answers.driver]} is mounted after ${mounted || 'another storage'} and replaces it: remove the first mount from src/boot/Container.ts`,
+      );
+    }
+
+    const driver = isKept ? null : answers.driver;
+
+    if (driver === 'redis') {
       project.addDependencies({ ioredis: VERSIONS.ioredis });
       useRedis(project);
       project.addToContainer(
@@ -90,7 +109,7 @@ export const storageRecipe = defineRecipe<{ driver: string }>({
       );
       // an open Redis connection keeps the process alive after SIGTERM or Ctrl-C
       project.setConfig('shutdown', '{ handleSignals: true }');
-    } else if (answers.driver === 's3') {
+    } else if (driver === 's3') {
       project.addDependencies({ '@aws-sdk/client-s3': VERSIONS.awsSdkS3 });
       project.addToContainer(
         `void container.get(StorageManager).mount({
@@ -109,7 +128,7 @@ export const storageRecipe = defineRecipe<{ driver: string }>({
         'Storage (S3): leave S3_ENDPOINT empty for AWS, set it for MinIO or another compatible service',
       );
       project.note('Set the S3_* and AWS_* variables in .env before starting');
-    } else {
+    } else if (driver === 'memory') {
       project.addToContainer('void container.get(StorageManager).mount({ storage: MemoryStorage });', {
         StorageManager: '@vercube/storage',
         MemoryStorage: '@vercube/storage/drivers/MemoryStorage',

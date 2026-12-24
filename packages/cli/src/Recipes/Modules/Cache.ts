@@ -27,13 +27,18 @@ export const cacheRecipe = defineRecipe({
     project.createFile('src/controller/TimeController.ts', CONTROLLER);
     project.bind({ name: 'StorageManager', from: '@vercube/storage' });
     project.bind({ name: 'CacheManager', from: '@vercube/cache' });
-    project.addToContainer("void container.get(StorageManager).mount({ name: 'cache', storage: MemoryStorage });", {
-      StorageManager: '@vercube/storage',
-      MemoryStorage: '@vercube/storage/drivers/MemoryStorage',
-    });
-    project.addToContainer("container.get(CacheManager).configure({ storage: 'cache', maxAge: 60 });", {
-      CacheManager: '@vercube/cache',
-    });
+
+    // a mount of that name is an earlier run's, with whatever was changed since
+    if (project.mountedStorage('cache') === null) {
+      project.addToContainer("void container.get(StorageManager).mount({ name: 'cache', storage: MemoryStorage });", {
+        StorageManager: '@vercube/storage',
+        MemoryStorage: '@vercube/storage/drivers/MemoryStorage',
+      });
+      project.addToContainer("container.get(CacheManager).configure({ storage: 'cache', maxAge: 60 });", {
+        CacheManager: '@vercube/cache',
+      });
+    }
+
     project.bind({ name: 'TimeController', from: '@/controller/TimeController', default: true });
   },
 });

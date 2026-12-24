@@ -34,7 +34,7 @@ export const rateLimitRecipe = defineRecipe({
     // Redis shares the counters between instances and expires them, so the
     // default mount is the right place. Any other driver gets a memory mount of
     // its own: S3 cannot increment atomically and would keep every counter.
-    if (!project.read('src/boot/Container.ts')?.includes('RedisStorage')) {
+    if (project.mountedStorage() !== 'RedisStorage' && project.mountedStorage('ratelimit') === null) {
       project.addToContainer("void container.get(StorageManager).mount({ name: 'ratelimit', storage: MemoryStorage });", {
         StorageManager: '@vercube/storage',
         MemoryStorage: '@vercube/storage/drivers/MemoryStorage',

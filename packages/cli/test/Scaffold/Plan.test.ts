@@ -64,6 +64,22 @@ describe('resolveInitPlan', () => {
     });
   });
 
+  it('should refuse a module the deploy target cannot run, required ones too', async () => {
+    const edge = [
+      ...recipes,
+      defineRecipe({ id: 'cache', label: 'Cache', requires: ['queue'], apply: () => {} }),
+      defineRecipe({ id: 'edge', label: 'Edge', kind: 'deploy', excludes: { queue: 'it keeps no process.' }, apply: () => {} }),
+    ];
+    const planEdge = (modules: string) =>
+      resolveInitPlan(input({ yes: true, modules, deploy: 'edge' }), { templates, recipes: edge }, noPrompts);
+
+    await expect(planEdge('schema')).resolves.toMatchObject({ deploy: 'edge' });
+
+    for (const modules of ['queue', 'cache']) {
+      await expect(planEdge(modules)).rejects.toThrow('Queue cannot be added to this project: it keeps no process.');
+    }
+  });
+
   it('should take the defaults with --yes', async () => {
     const result = await plan({ yes: true }, noPrompts, 'bun');
 

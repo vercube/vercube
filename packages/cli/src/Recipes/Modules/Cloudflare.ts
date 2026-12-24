@@ -1,6 +1,7 @@
 import { defineRecipe } from '../Apply';
 import { bundleConfig } from './BundledConfig';
 import { VERSIONS } from './Versions';
+import type { Project } from '../Project';
 
 const WRANGLER = `{
   "$schema": "node_modules/wrangler/config-schema.json",
@@ -19,10 +20,34 @@ const WRANGLER = `{
 }
 `;
 
+/** The modules a Worker cannot run, which has no process that stays alive. */
+const EXCLUDES = {
+  scheduler: 'a Cloudflare Worker keeps no timers between requests: use Cron Triggers and a `scheduled` handler.',
+  ws: 'a Cloudflare Worker cannot hold WebSocket connections open for @vercube/ws: use Durable Objects.',
+};
+
+/**
+ * Why a module cannot be added to a project that is deployed as a Worker.
+ *
+ * @param {Project} project - The project
+ * @param {string} id - The module
+ * @returns {string | undefined} The reason, undefined when the project is no Worker
+ */
+export function excludedFromWorker(project: Project, id: keyof typeof EXCLUDES): string | undefined {
+  return project.read('src/index.ts')?.includes('@vercube/serverless/cloudflare') ? EXCLUDES[id] : undefined;
+}
+
 export const cloudflareRecipe = defineRecipe({
   id: 'cloudflare',
   label: 'Cloudflare Workers',
   kind: 'deploy',
+  excludes: EXCLUDES,
+  unsupported: (project) => {
+    const { dependencies = {} } = JSON.parse(project.read('package.json') ?? '{}') as { dependencies?: Record<string, string> };
+    const [, reason] = Object.entries(EXCLUDES).find(([id]) => dependencies[`@vercube/${id}`]) ?? [];
+
+    return reason;
+  },
   apply: ({ project }) => {
     project.addDependencies({ '@vercube/serverless': 'latest' });
     project.addDependencies({ wrangler: VERSIONS.wrangler }, { dev: true });

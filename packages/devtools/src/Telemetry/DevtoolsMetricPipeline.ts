@@ -7,10 +7,13 @@ import type { IMetricReader, ResourceMetrics } from '@vercube/telemetry/sdk';
 const COLLECT_INTERVAL_MS = 2000;
 
 /**
- * A reader interval long enough that the timer never fires on its own.
- * Collection is driven by {@link DevtoolsMetricPipeline}, not by the reader.
+ * A reader without the timer of its base class: {@link DevtoolsMetricPipeline}
+ * decides when to collect. The reader is created while the application starts,
+ * where a Cloudflare Worker may not start a timer at all.
  */
-const NEVER_MS = 2_147_483_647;
+class ManualMetricReader extends PeriodicExportingMetricReader {
+  protected override onInitialized(): void {}
+}
 
 /**
  * Collects OpenTelemetry metrics on a timer and streams them to connected UIs.
@@ -28,7 +31,7 @@ export class DevtoolsMetricPipeline {
   private readonly fExporter: InMemoryMetricExporter;
 
   /** The reader registered with the meter provider. */
-  private readonly fReader: PeriodicExportingMetricReader;
+  private readonly fReader: ManualMetricReader;
 
   /** Rolling window of collected batches, oldest first. */
   private fHistory: ResourceMetrics[] = [];
@@ -47,10 +50,7 @@ export class DevtoolsMetricPipeline {
     this.fBus = bus;
     this.fMaxSamples = options.maxSamples;
     this.fExporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
-    this.fReader = new PeriodicExportingMetricReader({
-      exporter: this.fExporter,
-      exportIntervalMillis: NEVER_MS,
-    });
+    this.fReader = new ManualMetricReader({ exporter: this.fExporter });
   }
 
   /**

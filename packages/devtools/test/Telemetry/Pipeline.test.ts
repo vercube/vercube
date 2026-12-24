@@ -1,4 +1,5 @@
 import { SpanKind } from '@vercube/telemetry/api';
+import { MeterProvider } from '@vercube/telemetry/sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DevtoolsFrameBus } from '../../src/Services/DevtoolsFrameBus';
 import { DevtoolsLogDrain } from '../../src/Telemetry/DevtoolsLogDrain';
@@ -128,6 +129,20 @@ describe('DevtoolsMetricPipeline', () => {
   it('exposes a reader and an empty snapshot', () => {
     expect(pipeline.reader).toBeDefined();
     expect(pipeline.snapshot()).toEqual({ resourceMetrics: [] });
+  });
+
+  it('starts no timer when a meter provider takes the reader, and still collects', async () => {
+    const timer = vi.spyOn(globalThis, 'setInterval');
+    const provider = new MeterProvider({ readers: [pipeline.reader] });
+
+    expect(timer).not.toHaveBeenCalled();
+    timer.mockRestore();
+
+    provider.getMeter('test').createCounter('hits').add(3);
+    await pipeline.collectNow();
+
+    expect(JSON.stringify(pipeline.snapshot())).toContain('"hits"');
+    await provider.shutdown();
   });
 
   it('starts collecting only once', () => {

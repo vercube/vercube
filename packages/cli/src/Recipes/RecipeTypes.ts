@@ -92,6 +92,12 @@ export namespace RecipeTypes {
      */
     unsupported?: (project: Project) => string | undefined;
 
+    /**
+     * Recipes that cannot be applied together with this one, each with the
+     * reason, such as the modules a deploy target cannot run.
+     */
+    excludes?: Record<string, string>;
+
     /** Applies the recipe. */
     apply: (ctx: Context<Answers>) => void | Promise<void>;
   }

@@ -1,4 +1,5 @@
 import { defineRecipe } from '../Apply';
+import { excludedFromWorker } from './Cloudflare';
 import { usePostgres, useRedis } from './Services';
 import { VERSIONS } from './Versions';
 
@@ -43,6 +44,7 @@ export const schedulerRecipe = defineRecipe<{ store: string }>({
   id: 'scheduler',
   label: 'Scheduler',
   hint: 'cron and interval jobs',
+  unsupported: (project) => excludedFromWorker(project, 'scheduler'),
   prompts: [
     {
       name: 'store',
