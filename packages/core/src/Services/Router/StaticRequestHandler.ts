@@ -392,9 +392,24 @@ export class StaticRequestHandler {
       return own(new Response(null, { headers }));
     }
 
-    const stream = createReadStream(sibling?.path ?? path);
+    const stream = readOnDemand(sibling?.path ?? path);
     return own(new Response(stream as any, { headers }));
   }
+}
+
+/**
+ * Reads a file, opened with the first chunk that is asked for.
+ *
+ * A read stream opens its file when it is created, and only closes it once it
+ * was read to the end or given up. A response is not always read: a hook may
+ * answer in its place, and cancelling a body nobody started does not reach the
+ * stream behind it, so the file would stay open.
+ *
+ * @param {string} path - The path of the file
+ * @returns {AsyncGenerator<Uint8Array>} Its chunks
+ */
+async function* readOnDemand(path: string): AsyncGenerator<Uint8Array> {
+  yield* createReadStream(path);
 }
 
 /**
