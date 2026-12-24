@@ -44,13 +44,18 @@ class CookieDecorator extends BaseDecorator<CookieDecoratorParams, MetadataTypes
  * Injects a request cookie into a handler parameter.
  *
  * With a name the parameter receives the decoded value of that cookie, or
- * `undefined` when it was not sent, so a parameter default applies. Without a
- * name it receives every cookie as an object, the same as `@Cookies()`.
+ * `undefined` when it was not sent, so a parameter default applies. A schema is
+ * given that `undefined` as well: make it optional, or let it set the default.
+ * Without a name the parameter receives every cookie as an object, the same as
+ * `@Cookies()`.
  *
  * @example
  * ```ts
  * @Get('/me')
- * me(@Cookie('session') session?: string, @Cookie('theme', { validationSchema: z.enum(['light', 'dark']) }) theme = 'light') {}
+ * me(
+ *   @Cookie('session') session?: string,
+ *   @Cookie('theme', { validationSchema: z.enum(['light', 'dark']).default('light') }) theme: string,
+ * ) {}
  * ```
  *
  * @param {string} [name] - The cookie to read. All cookies when left out.

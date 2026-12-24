@@ -258,6 +258,19 @@ class CompressionController {
     yield LARGE;
   }
 
+  @Compression(false)
+  @Get('/off-above')
+  public offAbove(): { text: string } {
+    return { text: LARGE };
+  }
+
+  @Compression({ streams: true })
+  @Get('/stream-on-above')
+  @Stream({ type: 'application/x-ndjson' })
+  public async *streamOnAbove(): AsyncGenerator<{ line: number }> {
+    yield { line: 1 };
+  }
+
   @Get('/stream-on')
   @Stream({ type: 'application/x-ndjson' })
   @Compression({ streams: true })
@@ -572,6 +585,7 @@ describe('response compression', () => {
       ['a partial response', '/c/partial', null],
       ['a response marked no-transform', '/c/no-transform', null],
       ['a route with @Compression(false)', '/c/off', null],
+      ['a route with @Compression(false) above @Get()', '/c/off-above', null],
       ['an empty response', '/c/empty', null],
       ['a 204', '/c/no-content', null],
     ])('%s', async (_name, path, encoding) => {
@@ -767,6 +781,13 @@ describe('response compression', () => {
       expect(response.headers.get('content-encoding')).toBe('br');
       expect(response.headers.get('content-type')).toBe('application/x-ndjson');
       expect(await read(response)).toBe('{"line":1}\n{"line":2}\n');
+    });
+
+    it('compresses it when the decorator stands above @Get() too', async () => {
+      const response = await app.fetch(request('/c/stream-on-above', 'br'));
+
+      expect(response.headers.get('content-encoding')).toBe('br');
+      expect(await read(response)).toBe('{"line":1}\n');
     });
 
     it('compresses an event stream on a route that asks for it', async () => {

@@ -32,6 +32,17 @@ const asyncSchema = {
   },
 } as unknown as ValidationTypes.Schema;
 
+/** A provider that answers with a promise of its own kind, as one built on Bluebird does. */
+class ThenableProvider extends ValidationProvider {
+  public validate(_schema: ValidationTypes.Schema, value: unknown): ValidationTypes.Result {
+    const result: ValidationTypes.Result =
+      value === 'bad' ? { issues: [{ message: 'bad value' }] } : { value: `parsed:${value}` };
+
+    // oxlint-disable-next-line unicorn/no-thenable
+    return { then: (resolve: (settled: ValidationTypes.Result) => void) => resolve(result) } as unknown as ValidationTypes.Result;
+  }
+}
+
 class RejectingMiddleware extends BaseMiddleware {
   public override onRequest(): void {
     throw new UnauthorizedError('Unauthorized');
@@ -157,6 +168,20 @@ describe('argument validation', () => {
       message: 'Validation error - query-param',
       errors: [{ message: 'bad value' }],
     });
+  });
+
+  it('awaits a validation provider that answers with a thenable', async () => {
+    const app = await createApp({
+      cfg: { requestLogging: false },
+      configFile: false,
+      setup: (instance) => {
+        instance.container.bind(ArgsController);
+        instance.container.bind(ValidationProvider, ThenableProvider);
+      },
+    });
+
+    expect((await app.fetch(new Request('http://localhost/args/async-query?q=bad'))).status).toBe(400);
+    expect(await (await app.fetch(new Request('http://localhost/args/async-query?q=ok'))).json()).toEqual({ q: 'parsed:ok' });
   });
 
   it('reports the first failure when an asynchronous and a synchronous schema both fail', async () => {

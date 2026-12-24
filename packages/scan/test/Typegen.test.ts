@@ -649,11 +649,15 @@ describe('route errors', () => {
         throws: [
           { name: 'NotFoundError', status: 404 },
           { name: 'Hidden', status: 410 },
+          { name: 'TooManyRequestsError', status: 429 },
+          { name: 'ServiceUnavailableError', status: 503 },
         ],
       }),
     ]);
 
-    expect(code).toContain(`throws: { 404: NotFoundError; 410: { name: string; message?: string } }`);
+    expect(code).toContain(
+      `throws: { 404: NotFoundError; 410: { name: string; message?: string }; 429: TooManyRequestsError; 503: ServiceUnavailableError }`,
+    );
     expect(warnings).toEqual([expect.stringMatching(/^GET \/users\/:id: cannot import the type of Hidden \(410\)/)]);
   });
 

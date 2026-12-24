@@ -1,35 +1,6 @@
-import { BaseDecorator, createDecorator } from '@vercube/di';
 import { initializeMetadata, initializeMetadataMethod } from '../../Utils/Utils';
 import type { MetadataTypes } from '../../Types/MetadataTypes';
 import type { RouterTypes } from '../../Types/RouterTypes';
-
-/**
- * Options of the `@Compression()` decorator.
- */
-interface CompressionDecoratorOptions {
-  /** False to opt the route out, or its own options. */
-  value: RouterTypes.RouteCompression | false;
-}
-
-/**
- * Records what a route asks of response compression.
- *
- * @extends {BaseDecorator<CompressionDecoratorOptions>}
- */
-class CompressionDecorator extends BaseDecorator<CompressionDecoratorOptions, MetadataTypes.Metadata> {
-  /**
-   * Called when the decorator is created. Leaves the choice in the route's
-   * metadata, where the request handler reads it once, when the route is
-   * registered.
-   */
-  public override created(): void {
-    initializeMetadata(this.prototype);
-    const method = initializeMetadataMethod(this.prototype, this.propertyName);
-    const value = this.options.value;
-
-    method.meta.compression = value === false ? false : { ...value };
-  }
-}
 
 /**
  * Decides how the response of one route is compressed, where the
@@ -41,7 +12,8 @@ class CompressionDecorator extends BaseDecorator<CompressionDecoratorOptions, Me
  * with, which is otherwise left alone.
  *
  * The decorator does not turn compression on: without `compression` in the
- * configuration nothing is compressed.
+ * configuration nothing is compressed. It may stand above or below the one
+ * that registers the route.
  *
  * @example
  * ```ts
@@ -63,5 +35,15 @@ class CompressionDecorator extends BaseDecorator<CompressionDecoratorOptions, Me
  * @returns {Function} - The decorator function.
  */
 export function Compression(options: RouterTypes.RouteCompression | false = {}): Function {
-  return createDecorator(CompressionDecorator, { value: options });
+  const value = options === false ? false : { ...options };
+
+  // Written when the decorator is applied, not when the controller is created:
+  // by then a `@Get()` below this one has read the metadata and registered the
+  // route.
+  return function internalDecorator(target: object, propertyName: string): void {
+    const prototype = target as MetadataTypes.Metadata;
+
+    initializeMetadata(prototype);
+    initializeMetadataMethod(prototype, propertyName).meta.compression = value;
+  };
 }
