@@ -3,6 +3,7 @@ import { BaseMiddleware } from '@vercube/core';
 import { Inject } from '@vercube/di';
 import { DEVTOOLS_REQUEST_HEADER, DEVTOOLS_TOKEN_COOKIE } from '../Constants/DevtoolsDefaults';
 import { $DevtoolsOptions } from '../Symbols/DevtoolsSymbols';
+import { isAllowedHost } from '../Utils/AllowedHosts';
 import type { DevtoolsTypes } from '../Types/DevtoolsTypes';
 
 /** Methods that only read, so a cross-site request to them cannot change anything. */
@@ -22,24 +23,37 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
  * site. This holds with or without a token: a page the developer happens to
  * visit cannot send a custom header without a CORS preflight, so it cannot
  * clear buffers or run jobs through a plain form or image.
+ *
+ * Without a token the host the request was sent to is checked too, see
+ * {@link isAllowedHost}. With one there is no need: the cookie that carries it
+ * belongs to the name devtools were opened under.
  */
 export class DevtoolsAuthMiddleware extends BaseMiddleware {
   @Inject($DevtoolsOptions)
   private readonly gOptions!: DevtoolsTypes.ResolvedOptions;
 
   /**
-   * Rejects cross-site writes and requests that do not carry the configured token.
+   * Rejects unknown hosts, cross-site writes and requests that do not carry the configured token.
    * @param request incoming request
-   * @returns a 403 for a cross-site write, a 401 when the token is missing or wrong, otherwise nothing
+   * @returns a 403 for an unknown host or a cross-site write, a 401 when the token is missing or wrong, otherwise nothing
    */
   public onRequest(request: Request): Response | void {
     const url = new URL(request.url);
+    const token = this.gOptions.token;
+
+    if (!token && !isAllowedHost(request, this.gOptions.allowedHosts)) {
+      return Response.json(
+        {
+          error:
+            'Devtools do not answer to this host. Open them through localhost, add the host to `allowedHosts` in the options of DevtoolsPlugin, or set a `token`.',
+        },
+        { status: 403 },
+      );
+    }
 
     if (!SAFE_METHODS.has(request.method.toUpperCase()) && !this.isSameSiteWrite(request, url)) {
       return Response.json({ error: 'Cross-site devtools request rejected' }, { status: 403 });
     }
-
-    const token = this.gOptions.token;
 
     if (!token) {
       return;

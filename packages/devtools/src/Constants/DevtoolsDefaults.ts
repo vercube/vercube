@@ -6,6 +6,7 @@ import type { DevtoolsTypes } from '../Types/DevtoolsTypes';
 export const DEFAULT_DEVTOOLS_OPTIONS: Omit<DevtoolsTypes.ResolvedOptions, 'enabled'> = {
   path: '/_devtools',
   token: null,
+  allowedHosts: [],
   maxRequests: 250,
   trackRequests: true,
   captureHeaders: true,
