@@ -59,7 +59,7 @@ export class MemoryStore extends SchedulerStore<MemoryStoreOptions | undefined> 
 
   /** @inheritdoc */
   public async claim(key: string, owner: string, ttlMs: number): Promise<boolean> {
-    if (this.holder(key)) {
+    if (this.ownerOf(key)) {
       return false;
     }
 
@@ -70,7 +70,7 @@ export class MemoryStore extends SchedulerStore<MemoryStoreOptions | undefined> 
 
   /** @inheritdoc */
   public async extend(key: string, owner: string, ttlMs: number): Promise<boolean> {
-    if (this.holder(key) !== owner) {
+    if (this.ownerOf(key) !== owner) {
       return false;
     }
 
@@ -81,11 +81,16 @@ export class MemoryStore extends SchedulerStore<MemoryStoreOptions | undefined> 
 
   /** @inheritdoc */
   public async release(key: string, owner: string): Promise<boolean> {
-    if (this.holder(key) !== owner) {
+    if (this.ownerOf(key) !== owner) {
       return false;
     }
 
     return this.fClaims.delete(key);
+  }
+
+  /** @inheritdoc */
+  public override async holder(key: string): Promise<string | null> {
+    return this.ownerOf(key) ?? null;
   }
 
   /** @inheritdoc */
@@ -111,7 +116,7 @@ export class MemoryStore extends SchedulerStore<MemoryStoreOptions | undefined> 
    * @param key - Claimed key
    * @returns The owner, or undefined when nobody holds the key
    */
-  private holder(key: string): string | undefined {
+  private ownerOf(key: string): string | undefined {
     const claim = this.fClaims.get(key);
 
     if (!claim) {

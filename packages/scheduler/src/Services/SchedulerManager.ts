@@ -104,6 +104,8 @@ interface Lock {
   store: SchedulerStore<unknown>;
   key: string;
   owner: string;
+  /** Claimed when the run completed, for a worker waiting to repeat it */
+  completedKey?: string;
 }
 
 /** Job options before anything is configured. */
@@ -133,6 +135,9 @@ const OCCURRENCE_MARGIN = 5 * 60_000;
 
 /** Shortest lock lifetime, so heartbeats never hammer the store. */
 const MIN_LOCK_TTL = 1000;
+
+/** How often a worker looks whether the lock of a crashed one has expired. */
+const LOCK_POLL_INTERVAL = 1000;
 
 /** Longest error message kept in the store. */
 const MAX_ERROR_LENGTH = 1024;
@@ -228,6 +233,9 @@ export class SchedulerManager {
 
   /** Abort controllers of the runs in flight */
   protected fRuns: Set<AbortController> = new Set();
+
+  /** Ends every wait that no run has started from yet, called by `stop()` */
+  protected fWaits: Set<() => void> = new Set();
 
   /** Recent events, newest first */
   protected fEvents: SchedulerTypes.RunEvent[] = [];
@@ -506,10 +514,11 @@ export class SchedulerManager {
   }
 
   /**
-   * Stops gracefully: no new run starts, runs in flight are awaited, and once
-   * the timeout is reached they are aborted with reason `shutdown`. Overlap locks
-   * this replica holds are released, occurrence claims stay so no other replica
-   * runs those occurrences again. Safe to call more than once.
+   * Stops gracefully: no new run starts, not even one waiting out its jitter,
+   * runs in flight are awaited, and once the timeout is reached they are aborted
+   * with reason `shutdown`. Overlap locks this replica holds are released,
+   * occurrence claims stay so no other replica runs those occurrences again.
+   * Safe to call more than once.
    *
    * @param {object} [options] - How long to wait
    * @param {number} [options.timeout] - Milliseconds to wait before aborting, defaults to `shutdownTimeout`
@@ -521,6 +530,10 @@ export class SchedulerManager {
 
     for (const registration of this.fJobs.values()) {
       this.disarm(registration);
+    }
+
+    for (const end of this.fWaits) {
+      end();
     }
 
     this.fStopping ??= this.drainOrAbort(options.timeout ?? this.fOptions.shutdownTimeout).finally(() => {
@@ -982,13 +995,11 @@ export class SchedulerManager {
       return this.record({ ...result, outcome: 'skipped-paused' }, source);
     }
 
-    if (options.jitter > 0 && (source === 'timer' || source === 'misfire')) {
-      await this.sleep(Math.floor(Math.random() * options.jitter));
+    const spread = options.jitter > 0 && (source === 'timer' || source === 'misfire');
 
-      // stopped while waiting, the occurrence is left to the other replicas
-      if (!this.fStarted) {
-        return { ...result, outcome: 'aborted' };
-      }
+    // stopped while waiting, the occurrence is left to the other replicas
+    if (spread && !(await this.sleep(Math.floor(Math.random() * options.jitter)))) {
+      return { ...result, outcome: 'aborted' };
     }
 
     if (options.scope === 'instance') {
@@ -1175,6 +1186,13 @@ export class SchedulerManager {
       this.fRuns.delete(controller);
 
       if (lock) {
+        // before the lock goes, as whoever waits for it looks for this next
+        if (lock.completedKey && outcome === 'completed') {
+          await lock.store.claim(lock.completedKey, lock.owner, options.lockTtl).catch((error) => {
+            this.gLogger?.warn(`Vercube/SchedulerManager::Failed to note that "${base.occurrenceId}" completed`, error);
+          });
+        }
+
         await lock.store.release(lock.key, lock.owner).catch((error) => {
           this.gLogger?.warn(`Vercube/SchedulerManager::Failed to release the lock of "${registration.name}"`, error);
         });
@@ -1552,9 +1570,14 @@ export class SchedulerManager {
     let lock: Lock | null = null;
 
     if (options.overlap === 'skip') {
-      lock = { store, key: `active:${registration.name}`, owner: `${this.instanceId}:${randomHex(4)}` };
+      lock = {
+        store,
+        key: `active:${registration.name}`,
+        owner: `${this.instanceId}:${randomHex(4)}:${payload.occurrenceId}`,
+        ...(store.holder ? { completedKey: `done:${payload.occurrenceId}` } : {}),
+      };
 
-      if (!(await store.claim(lock.key, lock.owner, options.lockTtl))) {
+      if (!(await this.claimQueued(lock, payload.occurrenceId, options.lockTtl))) {
         this.record({ ...base, outcome: 'skipped-overlap' }, 'queue');
 
         return;
@@ -1571,6 +1594,54 @@ export class SchedulerManager {
         metadata: { job: registration.name, occurrenceId: payload.occurrenceId },
       });
     }
+  }
+
+  /**
+   * Takes the overlap lock for an occurrence off the queue.
+   *
+   * A broker delivers the job of a crashed worker again at once, while the lock
+   * of that worker lives on for up to `lockTtl`. Taking it for the overlap of
+   * another run would drop the work, so a lock held for the same occurrence is
+   * waited for. Either it expires and the run is repeated, or it is still held
+   * after a whole lifetime: its worker is alive then, and only the connection to
+   * the broker was lost.
+   *
+   * @param {Lock} lock - Lock to take
+   * @param {string} occurrenceId - Occurrence it is taken for
+   * @param {number} ttl - Lifetime of the lock
+   * @returns {Promise<boolean>} Whether the occurrence should run, holding the lock
+   * @throws {SchedulerError} When the scheduler was stopped while waiting
+   */
+  protected async claimQueued(lock: Lock, occurrenceId: string, ttl: number): Promise<boolean> {
+    const { store, key, owner, completedKey } = lock;
+    const step = Math.min(ttl / 4, LOCK_POLL_INTERVAL);
+    const deadline = this.fClock.now() + ttl + step;
+    let waited = false;
+
+    while (!(await store.claim(key, owner, ttl))) {
+      const holder = await store.holder?.(key);
+      // null when it was given back since the claim, so it is worth another try
+      const sameRun = holder === null || holder?.endsWith(`:${occurrenceId}`);
+
+      if (!sameRun || this.fClock.now() >= deadline) {
+        return false;
+      }
+
+      if (!(await this.sleep(step))) {
+        throw SchedulerErrors.SHUTTING_DOWN();
+      }
+
+      waited = true;
+    }
+
+    // the worker it waited for was alive and has done the work
+    if (waited && completedKey && (await store.holder?.(completedKey))) {
+      await store.release(key, owner);
+
+      return false;
+    }
+
+    return true;
   }
 
   /**
@@ -2049,14 +2120,22 @@ export class SchedulerManager {
   }
 
   /**
-   * Waits on the manager's clock.
+   * Waits on the manager's clock, at most until the scheduler is stopped.
    *
    * @param {number} ms - How long to wait
-   * @returns {Promise<void>} Resolves once the time has passed
+   * @returns {Promise<boolean>} True once the time has passed, false when `stop()` ended the wait
    */
-  protected sleep(ms: number): Promise<void> {
+  protected sleep(ms: number): Promise<boolean> {
     return new Promise((resolve) => {
-      this.fClock.setTimeout(resolve, ms);
+      const settle = (passed: boolean): void => {
+        this.fClock.clearTimeout(timer);
+        this.fWaits.delete(end);
+        resolve(passed);
+      };
+      const end = (): void => settle(false);
+      const timer = this.fClock.setTimeout(() => settle(true), ms);
+
+      this.fWaits.add(end);
     });
   }
 

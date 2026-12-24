@@ -113,6 +113,11 @@ export class RedisStore extends SchedulerStore<RedisStoreOptions | undefined> {
   }
 
   /** @inheritdoc */
+  public override async holder(key: string): Promise<string | null> {
+    return this.client.get(this.key(key));
+  }
+
+  /** @inheritdoc */
   public async getState(job: string): Promise<SchedulerTypes.JobState | null> {
     const fields = await this.client.hgetall(this.key(`state:${job}`));
 
