@@ -57,6 +57,9 @@ export class Project {
    */
   public readonly version: string;
 
+  /** The package manager the project is installed with: `pnpm`, `npm`, `yarn`, `bun` or `deno`. */
+  public readonly packageManager: string;
+
   /** What changed, for the summary. */
   private readonly fSummary: Omit<RecipeTypes.Summary, 'applied' | 'implied'> = {
     created: [],
@@ -78,10 +81,12 @@ export class Project {
    * @param {object} options - Project settings
    * @param {string} options.version - The version `@vercube/*` packages are pinned to, unless the application also lists `vercube`
    * @param {string} [options.appDir] - The application, when it is not where the templates put it, such as `services/api` of a workspace
+   * @param {string} [options.packageManager] - The package manager the project is installed with, `pnpm` when left out
    * @throws {RecipeError} When the directory holds no Vercube application, or one that installs the framework as `vercube` alone
    */
-  constructor(root: string, options: { version: string; appDir?: string }) {
+  constructor(root: string, options: { version: string; appDir?: string; packageManager?: string }) {
     this.root = root;
+    this.packageManager = options.packageManager ?? 'pnpm';
 
     if (options.appDir) {
       this.appDir = options.appDir;
@@ -398,6 +403,70 @@ export class Project {
 
       return true;
     });
+  }
+
+  /**
+   * Sets one option inside a top-level option of `vercube.config.ts`, such as
+   * `dts` of `build`, next to the ones that are set there already.
+   *
+   * @param {string} key - The top-level option, such as `build`
+   * @param {string} option - The option inside it
+   * @param {string} value - Its value, as code
+   * @returns {boolean} Whether it has that value now: false when it is set to another, or `key` is not an object literal
+   * @throws {RecipeError} When there is no `vercube.config.ts` with a config object
+   */
+  public setConfigOption(key: string, option: string, value: string): boolean {
+    let isSet = false;
+
+    this.editModule(CONFIG_FILE, (mod) => {
+      const config = this.configObject(mod);
+      const current = config[key] as ({ $type?: string } & Record<string, unknown>) | undefined;
+
+      if (current === undefined) {
+        config[key] = builders.raw(`{ ${option}: ${value} }`);
+      } else if (current?.$type === 'object' && current[option] === undefined) {
+        current[option] = builders.raw(value);
+      } else {
+        isSet = current?.$type === 'object' && String(current[option]) === value;
+
+        return false;
+      }
+
+      isSet = true;
+
+      return true;
+    });
+
+    return isSet;
+  }
+
+  /**
+   * The driver of a storage mounted in `src/boot/Container.ts`. Mounting a
+   * second one under the same name replaces it, so a recipe asks first.
+   *
+   * @param {string} [name] - The mount, `default` when left out, which is what a mount without a name is called
+   * @returns {string | null} The class of the last mount under the name, `''` when it is not a plain class name, null when there is none
+   */
+  public mountedStorage(name: string = 'default'): string | null {
+    const source = this.read(CONTAINER_FILE);
+
+    if (source === null) {
+      return null;
+    }
+
+    let driver: string | null = null;
+
+    visitCalls((parseModule(source).$ast as any).body, 'mount', (call) => {
+      const option = (key: string): any =>
+        call.arguments[0]?.properties?.find((property: any) => (property.key?.name ?? property.key?.value) === key)?.value;
+      const storage = option('storage');
+
+      if (storage && (option('name')?.value ?? (option('name') ? null : 'default')) === name) {
+        driver = storage.type === 'Identifier' ? storage.name : '';
+      }
+    });
+
+    return driver;
   }
 
   /**
@@ -1009,19 +1078,59 @@ function callsFunction(node: any, name: string): boolean {
 }
 
 /**
- * Whether a statement is the default export of the templates: an object with
- * nothing but a `fetch` handler.
+ * Visits every call of a method by name inside a node, in source order.
+ *
+ * @param {any} node - The node
+ * @param {string} method - The method name, `mount` for `manager.mount()`
+ * @param {(call: any) => void} visit - Receives each call
+ * @returns {void}
+ */
+function visitCalls(node: any, method: string, visit: (call: any) => void): void {
+  if (!node || typeof node !== 'object') {
+    return;
+  }
+
+  if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && node.callee.property?.name === method) {
+    visit(node);
+  }
+
+  for (const [key, child] of Object.entries(node)) {
+    if (!POSITION_KEYS.has(key)) {
+      visitCalls(child, method, visit);
+    }
+  }
+}
+
+/**
+ * Whether a statement is the default export of the templates, `{ fetch:
+ * app.fetch.bind(app) }`. A handler with code of its own is the user's.
  *
  * @param {any} statement - An `export default` statement
- * @returns {boolean} True when replacing it loses nothing but the handler
+ * @returns {boolean} True when replacing it loses nothing
  */
 function isFetchExport(statement: any): boolean {
   const declaration = statement?.declaration;
+  const property =
+    declaration?.type === 'ObjectExpression' && declaration.properties.length === 1 ? declaration.properties[0] : null;
+
+  if ((property?.key?.name ?? property?.key?.value) !== 'fetch') {
+    return false;
+  }
+
+  let handler = property.value;
+
+  while (handler?.type === 'TSAsExpression' || handler?.type === 'TSSatisfiesExpression') {
+    handler = handler.expression;
+  }
+
+  const app = handler?.arguments?.[0]?.name;
 
   return (
-    declaration?.type === 'ObjectExpression' &&
-    declaration.properties.length === 1 &&
-    (declaration.properties[0].key?.name ?? declaration.properties[0].key?.value) === 'fetch'
+    app !== undefined &&
+    handler.arguments.length === 1 &&
+    handler.callee?.property?.name === 'bind' &&
+    handler.callee.object?.property?.name === 'fetch' &&
+    handler.callee.object.object?.name === app
   );
 }
 

@@ -30,12 +30,9 @@ export function bundleConfig(project: Project): void {
     return true;
   });
 
-  const hadBuild = /\bbuild\s*:/.test(project.read('vercube.config.ts') ?? '');
-
-  // what is deployed is a bundle, not a library: it needs no declarations
-  project.setConfig('build', '{ dts: false }');
-
-  if (hadBuild) {
-    project.note('Add `dts: false` to the `build` option of vercube.config.ts: a deployed bundle needs no declarations');
+  // what is deployed is a bundle, not a library: it needs no declarations, and
+  // writing them fails on the configuration it now imports
+  if (!project.setConfigOption('build', 'dts', 'false')) {
+    project.note('Set `dts: false` in the `build` option of vercube.config.ts: a deployed bundle needs no declarations');
   }
 }

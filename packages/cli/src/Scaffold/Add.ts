@@ -69,7 +69,11 @@ export async function addModules(ids: string[], options: AddOptions): Promise<Re
     throw CliErrors.NO_MODULES_NAMED({ available: options.recipes.map((r) => r.id).join(', ') });
   }
 
-  const project = new Project(options.root, { version: options.version, appDir: options.appDir });
+  const project = new Project(options.root, {
+    version: options.version,
+    appDir: options.appDir,
+    packageManager: options.packageManager,
+  });
 
   assertAlias(project);
   assertVersion(project, options.version);

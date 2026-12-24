@@ -89,7 +89,7 @@ export async function scaffoldProject(plan: InitPlan, options: ScaffoldOptions):
   // project depends on now; the install writes a fresh one
   rmSync(join(options.dir, 'pnpm-lock.yaml'), { force: true });
 
-  const project = new Project(options.dir, { version: options.version });
+  const project = new Project(options.dir, { version: options.version, packageManager: plan.packageManager });
   const selected = plan.deploy === DEFAULT_DEPLOY ? plan.modules : [...plan.modules, plan.deploy];
   const summary = await applyRecipes(project, selected, options.recipes, plan.answers);
 

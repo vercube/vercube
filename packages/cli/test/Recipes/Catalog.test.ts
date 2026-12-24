@@ -1,10 +1,12 @@
-import { readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { parseYAML } from 'confbox/yaml';
 import { join } from 'pathe';
 import { afterEach, describe, expect, it } from 'vitest';
 import { applyRecipes } from '../../src/Recipes/Apply';
 import { RECIPES } from '../../src/Recipes/Catalog';
 import { listFiles, Project } from '../../src/Recipes/Project';
-import { apiTemplate } from '../Fixtures';
+import { API_TEMPLATE, apiTemplate } from '../Fixtures';
 
 const dirs: string[] = [];
 
@@ -134,6 +136,7 @@ describe('module recipes', () => {
     expect(files['netlify/functions/api.mts']).toContain("path: '/*', preferStatic: true");
     expect(files['netlify.toml']).toContain('publish = "public"');
     expect(files['netlify.toml']).toContain('directory = "netlify/functions"');
+    expect(files['netlify.toml']).toContain('framework = "#static"');
     expect(files['src/boot/Container.ts']).toContain('container.bind(NetlifyContext)');
     expect(files['vercube.config.ts']).toContain('dts: false');
     expect(files['.gitignore']).toContain('.netlify');
@@ -143,6 +146,102 @@ describe('module recipes', () => {
     expect(pkg.scripts).toMatchObject({ preview: 'vercube build && netlify dev', deploy: 'netlify deploy --prod' });
     expect(pkg.devDependencies['netlify-cli']).toBeDefined();
     expect(pkg.devDependencies['@netlify/functions']).toBeDefined();
+  });
+
+  it('points Netlify at the application of a workspace from the root of the repository', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vercube-workspace-'));
+    const api = apiTemplate();
+
+    dirs.push(root, api);
+    mkdirSync(join(root, 'apps'));
+    renameSync(api, join(root, 'apps/api'));
+    writeFileSync(join(root, 'package.json'), '{ "name": "shop", "private": true }\n');
+
+    await applyRecipes(new Project(root, { version: '1.5.0' }), ['netlify'], RECIPES);
+
+    const files = snapshot(join(root, 'apps/api'));
+
+    expect(files['netlify.toml']).toContain('command = "cd apps/api/ && npm run build"');
+    expect(files['netlify.toml']).toContain('publish = "apps/api/public"');
+    expect(files['netlify.toml']).toContain('directory = "apps/api/netlify/functions"');
+    expect(JSON.parse(files['package.json']).scripts.deploy).toBe(
+      'cd ../.. && netlify deploy --prod --filter vercube-starter-app',
+    );
+  });
+
+  it('sets dts next to the build options a project has, and asks for it where it cannot', async () => {
+    const config = (build: string): string =>
+      `import { defineConfig } from '@vercube/core';\n\nexport default defineConfig({ build: ${build} });\n`;
+    const add = async (build: string): Promise<{ config: string; notes: string[] }> => {
+      const dir = apiTemplate({ 'vercube.config.ts': config(build) });
+
+      dirs.push(dir);
+
+      const { notes } = await applyRecipes(new Project(dir, { version: '1.5.0' }), ['cloudflare'], RECIPES);
+
+      return { config: snapshot(dir)['vercube.config.ts'], notes: notes.filter((note) => note.includes('dts: false')) };
+    };
+
+    const nested = await add('{ typegen: true }');
+
+    expect(nested.config).toMatch(/build: {\s*typegen: true,\s*dts: false,?\s*}/);
+    expect(nested.notes).toEqual([]);
+
+    expect(await add('{ dts: false }')).toEqual({ config: config('{ dts: false }'), notes: [] });
+    expect(await add('{ dts: true }')).toEqual({ config: config('{ dts: true }'), notes: [expect.any(String)] });
+    expect((await add('shared')).notes).toHaveLength(1);
+  });
+
+  it('replaces the default export of the template only, never a handler with code of its own', async () => {
+    const entry = (value: string): string =>
+      API_TEMPLATE['src/index.ts'].replace('fetch: app.fetch.bind(app) as RequestHandler', value);
+    const add = (value: string): Promise<unknown> => {
+      const dir = apiTemplate({ 'src/index.ts': entry(value) });
+
+      dirs.push(dir);
+
+      return applyRecipes(new Project(dir, { version: '1.5.0' }), ['cloudflare'], RECIPES).finally(() => {
+        kept = snapshot(dir)['src/index.ts'] === entry(value);
+      });
+    };
+    let kept = false;
+
+    await add('fetch: app.fetch.bind(app)');
+    expect(kept).toBe(false);
+
+    for (const value of [
+      'async fetch(request: Request) { return report(() => app.fetch(request)); }',
+      'fetch: (request: Request) => report(() => app.fetch(request))',
+      'fetch: guarded(app)',
+      'fetch: app.fetch.bind(app, extra)',
+      'fetch: other.fetch.bind(app)',
+    ]) {
+      await expect(add(value)).rejects.toThrow('already');
+      expect(kept).toBe(true);
+    }
+  });
+
+  it('refuses the modules a Worker cannot run, in either order', async () => {
+    const add = (dir: string, id: string): Promise<unknown> =>
+      applyRecipes(new Project(dir, { version: '1.5.0' }), id.split(','), RECIPES);
+
+    for (const [id, reason] of [
+      ['ws', 'Durable Objects'],
+      ['scheduler', 'Cron Triggers'],
+    ]) {
+      const worker = apiTemplate();
+      const server = apiTemplate();
+
+      dirs.push(worker, server);
+
+      await expect(add(worker, `${id},cloudflare`)).rejects.toThrow(reason);
+
+      await add(worker, 'cloudflare');
+      await expect(add(worker, id)).rejects.toThrow(reason);
+
+      await add(server, id);
+      await expect(add(server, 'cloudflare')).rejects.toThrow(reason);
+    }
   });
 
   it('sets up a static export for GitHub Pages', async () => {
@@ -163,6 +262,156 @@ describe('module recipes', () => {
     expect(files['.gitignore']).toContain('dist-static');
     // the application itself is not changed: it still runs as a server
     expect(files['src/index.ts']).toBe(entry);
+  });
+
+  it('writes the Pages workflow for the package manager of the project', async () => {
+    const steps = async (packageManager: string, isPinned: boolean): Promise<string[]> => {
+      const pkg = JSON.parse(API_TEMPLATE['package.json']);
+      const dir = apiTemplate({
+        'package.json': JSON.stringify({ ...pkg, packageManager: isPinned ? `${packageManager}@1.0.0` : undefined }),
+      });
+
+      dirs.push(dir);
+      await applyRecipes(new Project(dir, { version: '1.5.0', packageManager }), ['github-pages'], RECIPES);
+
+      const { jobs } = parseYAML(snapshot(dir)['.github/workflows/pages.yml']) as {
+        jobs: { build: { steps: { run?: string; uses?: string; with?: Record<string, unknown> }[] } };
+      };
+
+      return jobs.build.steps.map((step) => step.run ?? `${step.uses} ${JSON.stringify(step.with ?? {})}`);
+    };
+
+    const checkout = 'actions/checkout@v6 {}';
+    const upload = 'actions/upload-pages-artifact@v4 {"path":"dist-static"}';
+    const node = 'actions/setup-node@v6 {"node-version":24}';
+
+    expect(await steps('pnpm', true)).toEqual([
+      checkout,
+      'pnpm/action-setup@v4 {}',
+      'actions/setup-node@v6 {"node-version":24,"cache":"pnpm"}',
+      'pnpm install --frozen-lockfile',
+      'pnpm run build:pages',
+      upload,
+    ]);
+    // the action needs a version from one place, and fails when it finds two
+    expect(await steps('pnpm', false)).toContain('pnpm/action-setup@v4 {"version":"latest"}');
+    expect(await steps('npm', false)).toEqual([
+      checkout,
+      'actions/setup-node@v6 {"node-version":24,"cache":"npm"}',
+      'npm ci',
+      'npm run build:pages',
+      upload,
+    ]);
+    expect(await steps('yarn', false)).toEqual([
+      checkout,
+      node,
+      'corepack enable',
+      'yarn install --frozen-lockfile',
+      'yarn run build:pages',
+      upload,
+    ]);
+    expect(await steps('bun', false)).toEqual([
+      checkout,
+      node,
+      'oven-sh/setup-bun@v2 {}',
+      'bun install --frozen-lockfile',
+      'bun run build:pages',
+      upload,
+    ]);
+    expect(await steps('deno', false)).toEqual([
+      checkout,
+      'denoland/setup-deno@v2 {}',
+      'deno install --frozen',
+      'deno task build:pages',
+      upload,
+    ]);
+  });
+
+  it('keeps the storage a project has when another module needs one', async () => {
+    const dir = apiTemplate();
+
+    dirs.push(dir);
+
+    const add = (ids: string[], driver: string) =>
+      applyRecipes(new Project(dir, { version: '1.5.0' }), ids, RECIPES, { storage: { driver } });
+    const container = (): string => snapshot(dir)['src/boot/Container.ts'];
+
+    await add(['storage'], 'redis');
+
+    // edited since: a mount with other options is still the same mount
+    writeFileSync(join(dir, 'src/boot/Container.ts'), container().replace('initOptions: {', "initOptions: { prefix: 'shop',"));
+
+    const edited = container();
+    const summary = await add(['storage'], 'memory');
+
+    expect(container()).toBe(edited);
+    expect(summary.notes).toContainEqual(
+      expect.stringContaining('Kept the storage src/boot/Container.ts already mounts (RedisStorage)'),
+    );
+
+    await add(['storage'], 'redis');
+    expect(container()).toBe(edited);
+
+    // the default answer, as `vercube add ratelimit,cache --yes` gives it
+    await add(['ratelimit', 'cache'], 'memory');
+
+    expect(container()).not.toContain('mount({ storage: MemoryStorage })');
+    expect(container()).not.toContain(`name: 'ratelimit'`);
+    expect(snapshot(dir)['vercube.config.ts']).not.toContain('rateLimit:');
+    expect(container()).toContain(`mount({ name: 'cache', storage: MemoryStorage })`);
+  });
+
+  it('keeps the mounts of the cache and the rate limits when they were moved to Redis', async () => {
+    const dir = apiTemplate();
+
+    dirs.push(dir);
+
+    const add = () => applyRecipes(new Project(dir, { version: '1.5.0' }), ['ratelimit', 'cache'], RECIPES);
+    const file = join(dir, 'src/boot/Container.ts');
+
+    await add();
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8')
+        .replaceAll(/(name: '\w+', storage: )MemoryStorage/g, '$1RedisStorage')
+        .replace('maxAge: 60', 'maxAge: 600'),
+    );
+
+    const edited = readFileSync(file, 'utf8');
+
+    expect(edited).toContain(`name: 'ratelimit', storage: RedisStorage`);
+    await add();
+    expect(readFileSync(file, 'utf8')).toBe(edited);
+  });
+
+  it('switches the storage when another driver is asked for, and says what is left to remove', async () => {
+    const dir = apiTemplate();
+
+    dirs.push(dir);
+
+    await applyRecipes(new Project(dir, { version: '1.5.0' }), ['storage'], RECIPES);
+
+    const summary = await applyRecipes(new Project(dir, { version: '1.5.0' }), ['ratelimit'], RECIPES, {
+      storage: { driver: 'redis' },
+    });
+    const files = snapshot(dir);
+
+    expect(files['src/boot/Container.ts'].indexOf('storage: RedisStorage')).toBeGreaterThan(
+      files['src/boot/Container.ts'].indexOf('storage: MemoryStorage'),
+    );
+    expect(files['vercube.config.ts']).not.toContain('rateLimit:');
+    expect(summary.notes).toContainEqual(expect.stringContaining('RedisStorage is mounted after MemoryStorage'));
+  });
+
+  it('opens devtools in production once a token is set', async () => {
+    const dir = apiTemplate();
+
+    dirs.push(dir);
+    await applyRecipes(new Project(dir, { version: '1.5.0' }), ['devtools'], RECIPES);
+
+    expect(snapshot(dir)['vercube.config.ts']).toContain(
+      '{ enabled: process.env.DEVTOOLS_TOKEN ? true : undefined, token: process.env.DEVTOOLS_TOKEN }',
+    );
   });
 
   it('guards the storage and queue example endpoints with API_KEY', async () => {

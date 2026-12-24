@@ -1,6 +1,8 @@
+import { relative } from 'pathe';
 import { defineRecipe } from '../Apply';
 import { bundleConfig } from './BundledConfig';
 import { VERSIONS } from './Versions';
+import type { Project } from '../Project';
 
 const FUNCTION = `// @ts-expect-error the build emits no declarations for the entry
 import { netlify } from '../../dist/index.mjs';
@@ -12,14 +14,43 @@ export default netlify;
 export const config: Config = { path: '/*', preferStatic: true };
 `;
 
-const NETLIFY_TOML = `[build]
-  command = "vercube build"
+/**
+ * The build settings. Netlify reads the paths and runs the command from the
+ * root of the repository, also when the file is next to an application of a
+ * workspace.
+ *
+ * @param {string} dir - The application, relative to the root, with a trailing slash; empty when it is the root
+ * @returns {string} The content of netlify.toml
+ */
+const netlifyToml = (dir: string): string => `[build]
+  command = "${dir ? `cd ${dir} && npm run build` : 'vercube build'}"
   # served by Netlify's CDN before the function is asked
-  publish = "public"
+  publish = "${dir}public"
 
 [functions]
-  directory = "netlify/functions"
+  directory = "${dir}netlify/functions"
+
+[dev]
+  # the function answers: \`netlify dev\` would start the web app of a workspace instead
+  framework = "#static"
 `;
+
+/**
+ * The command that deploys the application. In a workspace it runs at the
+ * root, where the paths of netlify.toml start, and names the package.
+ *
+ * @param {Project} project - The project
+ * @returns {string} The script
+ */
+function deployScript(project: Project): string {
+  if (project.appDir === project.root) {
+    return 'netlify deploy --prod';
+  }
+
+  const { name } = JSON.parse(project.read('package.json') ?? '{}') as { name?: string };
+
+  return `cd ${relative(project.appDir, project.root)} && netlify deploy --prod --filter ${name}`;
+}
 
 export const netlifyRecipe = defineRecipe({
   id: 'netlify',
@@ -42,14 +73,21 @@ export const netlifyRecipe = defineRecipe({
       },
     });
     project.createFile('netlify/functions/api.mts', FUNCTION);
-    project.createFile('netlify.toml', NETLIFY_TOML);
+
+    const dir = relative(project.root, project.appDir);
+
+    project.createFile('netlify.toml', netlifyToml(dir && `${dir}/`));
     project.createFile('public/.gitkeep', '');
     project.bind({ name: 'NetlifyContext', from: '@vercube/serverless/netlify' });
     project.addScript('preview', 'vercube build && netlify dev');
-    project.addScript('deploy', 'netlify deploy --prod');
+    project.addScript('deploy', deployScript(project));
     project.addLines('.gitignore', ['.netlify']);
     project.note(
       'Run the function locally with `preview`, deploy it with `run deploy` (needs `netlify login` and `netlify link` once)',
     );
+
+    if (dir) {
+      project.note(`For deploys from Git, set the package directory of the Netlify site to ${dir}`);
+    }
   },
 });

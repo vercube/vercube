@@ -1,4 +1,5 @@
 import { CliErrors } from '../Errors/Catalog';
+import { assertCombinable } from '../Recipes/Apply';
 import type { RecipeTypes } from '../Recipes/RecipeTypes';
 import type { Template } from './Templates';
 
@@ -194,6 +195,9 @@ export async function resolveInitPlan(
   const deployRecipe = deploys.find((recipe) => recipe.id === deploy);
 
   if (deployRecipe) {
+    // before anything is downloaded; `answers` names the required modules too
+    assertCombinable([deployRecipe, ...modules.filter((recipe) => answers[recipe.id])]);
+
     answers[deployRecipe.id] = await answerPrompts(deployRecipe, input, answer, prompter);
   }
 
