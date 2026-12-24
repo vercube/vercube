@@ -103,6 +103,19 @@ export function runStoreContract(name: string, factory: () => Promise<StoreFixtu
     );
 
     it(
+      'tells who holds a claim',
+      withStore(async ({ store, elapse }) => {
+        expect(await store.holder!('watched')).toBeNull();
+
+        await store.claim('watched', 'a:job@2026-01-01T00:00:00.000Z', ttl);
+        expect(await store.holder!('watched')).toBe('a:job@2026-01-01T00:00:00.000Z');
+
+        await elapse(ttl * 2);
+        expect(await store.holder!('watched')).toBeNull();
+      }),
+    );
+
+    it(
       'grants exactly one of many concurrent claims',
       withStore(async ({ store }) => {
         const results = await Promise.all(
