@@ -232,8 +232,10 @@ function setOrigin(headers: Headers, policy: Policy, origin: string | null, requ
  * @returns {Response} The same response, or a copy when its headers cannot be written to
  */
 function decorate(request: Request, response: Response, policy: Policy): Response {
-  // `Response.error()` has status 0 and no headers to add to
-  if (response.status === 0 || response.headers.has('access-control-allow-origin')) {
+  // `Response.error()` has status 0 and no headers to add to. A 101 hands the
+  // connection over to a WebSocket: a copy of it cannot be made, and would
+  // lose the socket.
+  if (response.status < 200 || response.headers.has('access-control-allow-origin')) {
     return response;
   }
 

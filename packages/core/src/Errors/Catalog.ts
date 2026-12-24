@@ -416,4 +416,14 @@ export const CoreErrors = defineErrorCatalog('VERCUBE_CORE', {
     fix: 'Set `maxAge` to a number of seconds such as `600`, or leave it out to let the browser use its own default.',
     create: typeError,
   },
+
+  // Security headers
+
+  SECURITY_HEADER_INVALID: {
+    message: ({ where, header, value }: { where: string; header: string; value: string }) =>
+      `${where} gives ${header} a value that cannot be sent: "${value}"`,
+    why: 'A security header was configured with a value a response cannot carry: an empty one, one with a line break, or a `maxAge` of `strictTransportSecurity` that is not a number of seconds of at least 0.',
+    fix: "Give the option the message names a plain value, such as `referrerPolicy: 'no-referrer'` or `strictTransportSecurity: { maxAge: 15552000 }`, or `false` to leave the header out. Write a `contentSecurityPolicy` on one line, or by directive: `{ 'default-src': [\"'self'\"] }`.",
+    create: typeError,
+  },
 });
