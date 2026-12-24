@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Logger } from '@vercube/logger';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   BaseMiddleware,
   Controller,
@@ -359,6 +360,41 @@ describe('CORS', () => {
       expect((await call(app, '/api/items')).headers.get('access-control-allow-origin')).toBe(APP);
       expect((await call(app, '/api/items', OTHER)).headers.get('access-control-allow-origin')).toBeNull();
       expect(seen).toEqual([`${APP} /api/items`, `${OTHER} /api/items`]);
+    });
+
+    it('should not allow the origin when the function throws, and keep the answer', async () => {
+      const failures: unknown[][] = [];
+      const app = await build({
+        origin: (origin) => new URL(origin).hostname.endsWith('.example.com'),
+        credentials: true,
+      });
+
+      vi.spyOn(app.container.get(Logger), 'error').mockImplementation((...args: unknown[]) => void failures.push(args));
+
+      // a sandboxed frame sends the text `null`, which is no URL
+      for (const path of ['/api/items', '/nope']) {
+        const response = await call(app, path, 'null');
+
+        expect(response.status).toBe(path === '/nope' ? 404 : 200);
+        expect(response.headers.has('access-control-allow-origin')).toBe(false);
+        expect(response.headers.has('access-control-allow-credentials')).toBe(false);
+        expect(response.headers.get('vary')).toBe('Origin');
+      }
+
+      const asked = await preflight(app, '/api/items', 'null');
+
+      expect(asked.status).toBe(204);
+      expect(asked.headers.has('access-control-allow-methods')).toBe(false);
+      expect(failures).toHaveLength(3);
+      expect(failures[0][1]).toBeInstanceOf(TypeError);
+
+      expect((await call(app, '/api/items')).headers.get('access-control-allow-origin')).toBe(APP);
+    });
+
+    it('should not take a promise for a yes', async () => {
+      const app = await build({ origin: (async () => false) as unknown as () => boolean, credentials: true });
+
+      expect((await call(app, '/api/items')).headers.has('access-control-allow-origin')).toBe(false);
     });
   });
 

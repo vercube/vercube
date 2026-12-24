@@ -44,25 +44,34 @@ export class ResponseCors {
   /** The options the application policy was built from. */
   private readonly fBaseOptions: ConfigTypes.CorsOptions | null;
 
+  /** Told what an `origin` function threw. */
+  private readonly fReport: ((error: unknown) => void) | undefined;
+
   /** One policy per `@Cors()` options object: a route hands over the same one on every request. */
   private readonly fRoutes: WeakMap<ConfigTypes.CorsOptions, Policy> = new WeakMap();
 
   /**
    * @param {boolean | ConfigTypes.CorsOptions | undefined} setting - The `cors` setting of the configuration
+   * @param {(error: unknown) => void} [report] - Told what an `origin` function threw
    */
-  constructor(setting?: boolean | ConfigTypes.CorsOptions) {
+  constructor(setting?: boolean | ConfigTypes.CorsOptions, report?: (error: unknown) => void) {
     this.fBaseOptions = setting ? (setting === true ? {} : setting) : null;
-    this.fBase = this.fBaseOptions === null ? null : compile(this.fBaseOptions, '`cors` in the configuration');
+    this.fBase = this.fBaseOptions === null ? null : compile(this.fBaseOptions, '`cors` in the configuration', report);
+    this.fReport = report;
   }
 
   /**
    * Builds the CORS handling of an application.
    *
    * @param {boolean | ConfigTypes.CorsOptions | undefined} setting - The `cors` setting of the configuration
+   * @param {(error: unknown) => void} [report] - Told what an `origin` function threw
    * @returns {ResponseCors | null} The handler, or null when `cors` is off
    */
-  public static create(setting: boolean | ConfigTypes.CorsOptions | undefined): ResponseCors | null {
-    return setting ? new ResponseCors(setting) : null;
+  public static create(
+    setting: boolean | ConfigTypes.CorsOptions | undefined,
+    report?: (error: unknown) => void,
+  ): ResponseCors | null {
+    return setting ? new ResponseCors(setting, report) : null;
   }
 
   /** Whether the application has a policy of its own, apart from what routes declare. */
@@ -163,7 +172,7 @@ export class ResponseCors {
     let policy = this.fRoutes.get(route);
 
     if (policy === undefined) {
-      policy = compile({ ...this.fBaseOptions, ...route }, '`@Cors()`');
+      policy = compile({ ...this.fBaseOptions, ...route }, '`@Cors()`', this.fReport);
       this.fRoutes.set(route, policy);
     }
 
@@ -275,9 +284,10 @@ function decorate(request: Request, response: Response, policy: Policy): Respons
  *
  * @param {ConfigTypes.CorsOptions} options - The options
  * @param {string} where - Where the options were written, for the error message
+ * @param {(error: unknown) => void} [report] - Told what an `origin` function threw
  * @returns {Policy} The policy
  */
-function compile(options: ConfigTypes.CorsOptions, where: string): Policy {
+function compile(options: ConfigTypes.CorsOptions, where: string, report?: (error: unknown) => void): Policy {
   const origin = options.origin ?? '*';
   const credentials = options.credentials === true;
   const wildcard = origin === '*';
@@ -292,7 +302,7 @@ function compile(options: ConfigTypes.CorsOptions, where: string): Policy {
 
   return {
     wildcard,
-    allows: wildcard ? () => true : compileOrigin(origin, where),
+    allows: wildcard ? () => true : compileOrigin(origin, where, report),
     credentials,
     methods: (options.methods ?? DEFAULT_METHODS).map((method) => method.toUpperCase()).join(', '),
     allowedHeaders: options.allowedHeaders?.join(', '),
@@ -306,11 +316,27 @@ function compile(options: ConfigTypes.CorsOptions, where: string): Policy {
  *
  * @param {ConfigTypes.CorsOrigin} origin - The option, anything but `'*'`
  * @param {string} where - Where the options were written, for the error message
+ * @param {(error: unknown) => void} [report] - Told what an `origin` function threw
  * @returns {(origin: string, request: Request) => boolean} The test
  */
-function compileOrigin(origin: ConfigTypes.CorsOrigin, where: string): (origin: string, request: Request) => boolean {
+function compileOrigin(
+  origin: ConfigTypes.CorsOrigin,
+  where: string,
+  report?: (error: unknown) => void,
+): (origin: string, request: Request) => boolean {
   if (typeof origin === 'function') {
-    return origin;
+    // Asked once the handler is done, about whatever a client sent. A failure
+    // must not replace the answer, and neither that nor a promise, which is
+    // truthy whatever it settles to, may allow an origin.
+    return (value, request) => {
+      try {
+        return origin(value, request) === true;
+      } catch (error) {
+        report?.(error);
+
+        return false;
+      }
+    };
   }
 
   const exact = new Set<string>();

@@ -5,6 +5,7 @@ import { Container } from '@vercube/di';
 import * as srvx from 'srvx';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HooksService, HttpServer, Router } from '../../src';
+import { CoreErrors } from '../../src/Errors/Catalog';
 import { ErrorHandlerProvider } from '../../src/Services/ErrorHandler/ErrorHandlerProvider';
 import { RequestHandler } from '../../src/Services/Router/RequestHandler';
 import { StaticRequestHandler } from '../../src/Services/Router/StaticRequestHandler';
@@ -56,6 +57,7 @@ describe('HttpServer', () => {
           return mockErrorHandler.handleError(error);
         }
       }),
+      createMissError: vi.fn((routed: boolean) => (routed ? CoreErrors.METHOD_NOT_ALLOWED() : CoreErrors.ROUTE_NOT_FOUND())),
     };
     mockStaticRequestHandler = {
       handleRequest: vi.fn(),

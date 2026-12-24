@@ -203,7 +203,9 @@ export namespace ConfigTypes {
    * host and port, no path and no trailing slash (`https://app.example.com`).
    * A `RegExp` is tested against the origin, an array allows any of its
    * entries, and a function decides per request; it must answer without
-   * awaiting anything.
+   * awaiting anything. It gets the header as the client sent it, which may be
+   * `null` as text or no URL at all. Anything but `true`, an error included,
+   * means the origin is not allowed.
    */
   export type CorsOrigin = '*' | string | RegExp | (string | RegExp)[] | ((origin: string, request: Request) => boolean);
 

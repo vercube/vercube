@@ -484,9 +484,8 @@ export class RequestHandler {
    *
    * @param {boolean} routed - Whether the path is routed for other methods
    * @returns {Error} A `MethodNotAllowedError` when it is, a `NotFoundError` otherwise
-   * @private
    */
-  private createMissError(routed: boolean): Error {
+  public createMissError(routed: boolean): Error {
     this.fErrorHandler ??= this.gContainer.get(ErrorHandlerProvider);
 
     if (this.fErrorHandler?.constructor === DefaultErrorHandlerProvider) {
@@ -821,12 +820,30 @@ export class RequestHandler {
 
     if (result instanceof Promise) {
       return result.then(
-        (value: unknown) => this.createSimpleResponse(value, fixed, data.declaresJson),
+        (value: unknown) => this.answerStatic(value, fixed, data.declaresJson),
         (error: unknown) => this.handleStaticError(error, fixed),
       );
     }
 
-    return this.createSimpleResponse(result, fixed, data.declaresJson);
+    return this.answerStatic(result, fixed, data.declaresJson);
+  }
+
+  /**
+   * Builds the response of a handler with static actions. A result that cannot
+   * be serialized is an error like one the handler threw.
+   *
+   * @param {unknown} value - What the handler returned
+   * @param {RouterTypes.StaticResponse} fixed - The folded actions
+   * @param {boolean} [declaresJson] - Whether those actions set `application/json` themselves
+   * @returns {Response | Promise<Response>} The HTTP response
+   * @private
+   */
+  private answerStatic(value: unknown, fixed: RouterTypes.StaticResponse, declaresJson?: boolean): Response | Promise<Response> {
+    try {
+      return this.createSimpleResponse(value, fixed, declaresJson);
+    } catch (error) {
+      return this.handleStaticError(error, fixed);
+    }
   }
 
   /**
@@ -925,12 +942,29 @@ export class RequestHandler {
   private finalize(handlerResponse: unknown): Response | Promise<Response> {
     if (handlerResponse instanceof Promise) {
       return handlerResponse.then(
-        (value: unknown) => this.createSimpleResponse(value),
+        (value: unknown) => this.answer(value),
         (error: unknown) => this.handleError(error),
       );
     }
 
     return this.createSimpleResponse(handlerResponse);
+  }
+
+  /**
+   * Builds the response of an asynchronous handler. By then the request left
+   * the frame that catches errors, so a result that cannot be serialized would
+   * reject the response instead of reaching the error handler.
+   *
+   * @param {unknown} value - What the handler returned
+   * @returns {Response | Promise<Response>} The HTTP response
+   * @private
+   */
+  private answer(value: unknown): Response | Promise<Response> {
+    try {
+      return this.createSimpleResponse(value);
+    } catch (error) {
+      return this.handleError(error);
+    }
   }
 
   /**
