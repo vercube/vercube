@@ -272,9 +272,9 @@ export class HttpServer {
       // Config can still force it on or off.
       reusePort: reusePort ?? isReusePortSupported(),
       port,
-      // Without HTTP/2, which srvx turns on together with a certificate: a
-      // connection that stays open for many requests cannot be told idle, so
-      // `close()` would wait for the client.
+      // Without HTTP/2, which srvx turns on together with a certificate: it
+      // cannot cut off a connection there, so an open event stream would keep
+      // `close()` waiting past its timeout.
       ...(tls === undefined ? {} : { protocol: 'https', tls, node: { http2: false } }),
       fetch: this.handleRequest.bind(this),
       plugins: this.fPlugins,
