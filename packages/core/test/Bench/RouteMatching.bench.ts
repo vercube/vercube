@@ -1,6 +1,7 @@
 import { describe, test } from 'vitest';
 import { Controller, createApp, Get } from '../../src';
 import { Router } from '../../src/Services/Router/Router';
+import { CALLS, repeat } from './Repeat';
 
 /**
  * A realistic route table rather than the handful a unit test needs: matching
@@ -59,22 +60,31 @@ for (const path of [...STATIC_PATHS, ...PARAM_PATHS]) {
   router.addRoute({ path, method: 'GET', handler: { instance: {}, propertyName: 'noop' } as never });
 }
 
-describe('[Bench] Route matching', () => {
+describe(`[Bench] Route matching (x${CALLS})`, () => {
   test('match - static path', async ({ bench }) => {
-    await bench('match - static path', () => {
-      router.match('GET', '/billing/invoices');
-    }).run();
+    await bench(
+      'match - static path',
+      repeat(() => {
+        router.match('GET', '/billing/invoices');
+      }),
+    ).run();
   });
 
   test('match - one parameter', async ({ bench }) => {
-    await bench('match - one parameter', () => {
-      router.match('GET', '/id/42');
-    }).run();
+    await bench(
+      'match - one parameter',
+      repeat(() => {
+        router.match('GET', '/id/42');
+      }),
+    ).run();
   });
 
   test('match - three parameters, six segments', async ({ bench }) => {
-    await bench('match - three parameters, six segments', () => {
-      router.match('GET', '/users/42/messages/7/attachments/3');
-    }).run();
+    await bench(
+      'match - three parameters, six segments',
+      repeat(() => {
+        router.match('GET', '/users/42/messages/7/attachments/3');
+      }),
+    ).run();
   });
 });
