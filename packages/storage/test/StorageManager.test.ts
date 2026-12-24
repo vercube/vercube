@@ -1,6 +1,6 @@
 import { Container, initializeContainer } from '@vercube/di';
 import { Logger } from '@vercube/logger';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage, StorageError, StorageManager } from '../src';
 import { MemoryStorage } from '../src/Drivers/MemoryStorage';
 import { S3Storage } from '../src/Drivers/S3Storage';
@@ -473,6 +473,117 @@ describe('StorageManager', () => {
         'Failed to initialize storage "broken"',
       );
       await expect(manager.getItem({ storage: 'broken', key: 'k' })).rejects.toMatchObject({ operation: 'initialize' });
+    });
+
+    describe('retry of a failed mount', () => {
+      /** Fails to initialize until told otherwise, and counts the attempts. */
+      class FlakyStorage extends MemoryStorage {
+        public static ready: Promise<void> | null = null;
+        public static attempts: number = 0;
+        public static closed: number = 0;
+
+        public override async initialize(): Promise<void> {
+          FlakyStorage.attempts++;
+
+          if (!FlakyStorage.ready) {
+            throw new Error('backend down');
+          }
+
+          await FlakyStorage.ready;
+        }
+
+        public close(): void {
+          FlakyStorage.closed++;
+        }
+      }
+
+      const read = (manager: StorageManager) => manager.getItem({ storage: 'flaky', key: 'k' });
+
+      let manager: StorageManager;
+
+      beforeEach(async () => {
+        FlakyStorage.ready = null;
+        FlakyStorage.attempts = 0;
+        FlakyStorage.closed = 0;
+        logger.error = vi.fn();
+        logger.info = vi.fn();
+        manager = await boot();
+        vi.useFakeTimers();
+        await expect(manager.mount({ name: 'flaky', storage: FlakyStorage })).rejects.toThrow('Failed to initialize');
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it('should try again at most once a second, log the failure once and recover', async () => {
+        await expect(read(manager)).rejects.toThrow('Failed to initialize storage "flaky"');
+        expect(FlakyStorage.attempts).toBe(1);
+
+        await vi.advanceTimersByTimeAsync(1000);
+        await expect(read(manager)).rejects.toThrow('Failed to initialize storage "flaky"');
+        await expect(manager.ping('flaky')).rejects.toThrow('Failed to initialize storage "flaky"');
+        expect(FlakyStorage.attempts).toBe(2);
+        expect(logger.error).toHaveBeenCalledTimes(1);
+
+        FlakyStorage.ready = Promise.resolve();
+        await vi.advanceTimersByTimeAsync(1000);
+        await expect(read(manager)).rejects.toThrow('Failed to initialize storage "flaky"');
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(await read(manager)).toBeNull();
+        expect(FlakyStorage.attempts).toBe(3);
+        expect(logger.info).toHaveBeenCalledWith(expect.any(String), 'Storage "flaky" is available again');
+      });
+
+      it('should not start a second attempt while one runs', async () => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+
+        FlakyStorage.ready = promise;
+        await vi.advanceTimersByTimeAsync(1000);
+        await expect(read(manager)).rejects.toThrow('Failed to initialize');
+        await vi.advanceTimersByTimeAsync(5000);
+        await expect(read(manager)).rejects.toThrow('Failed to initialize');
+        expect(FlakyStorage.attempts).toBe(2);
+
+        resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await read(manager)).toBeNull();
+      });
+
+      it('should close a driver that connects after its mount was replaced', async () => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+
+        FlakyStorage.ready = promise;
+        await vi.advanceTimersByTimeAsync(1000);
+        await expect(read(manager)).rejects.toThrow('Failed to initialize');
+        await manager.mount({ name: 'flaky', storage: MemoryStorage });
+        FlakyStorage.closed = 0;
+
+        resolve();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(FlakyStorage.closed).toBe(1);
+        expect(manager.getStorage('flaky')).not.toBeInstanceOf(FlakyStorage);
+        expect(await read(manager)).toBeNull();
+      });
+
+      it('should close a driver that connects after shutdown, and not try again', async () => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+
+        FlakyStorage.ready = promise;
+        await vi.advanceTimersByTimeAsync(1000);
+        await expect(read(manager)).rejects.toThrow('Failed to initialize');
+        await manager.close();
+        FlakyStorage.closed = 0;
+
+        resolve();
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(FlakyStorage.closed).toBe(1);
+
+        await expect(read(manager)).rejects.toThrow('Failed to initialize');
+        expect(FlakyStorage.attempts).toBe(2);
+      });
     });
 
     it('should initialize a storage mounted after startup', async () => {
