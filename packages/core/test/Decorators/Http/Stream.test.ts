@@ -9,6 +9,7 @@ import {
   initializeMetadata,
   Middleware,
   NotFoundError,
+  RequestContext,
   SetHeader,
   Sse,
   Status,
@@ -285,6 +286,119 @@ class StreamController {
   public blob(): Promise<Response> {
     return streamFile(new Blob(['{"a":1}'], { type: 'application/json' }), { filename: 'data.json', disposition: 'inline' });
   }
+}
+
+/** What the handlers below stream from: read once the response is on its way. */
+let requestContext: RequestContext;
+
+class UserMiddleware extends BaseMiddleware {
+  public override onRequest(request: Request): void {
+    requestContext.set('user', request.headers.get('x-user'));
+  }
+}
+
+const later = (value: unknown, ms: number = 1): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, ms, value));
+const failing = (message: string, ms: number = 1): Promise<unknown> =>
+  new Promise((_resolve, reject) => setTimeout(() => reject(new Error(message)), ms));
+
+@Controller('/stream-items')
+class ItemsController {
+  @Get('/context')
+  @Middleware(UserMiddleware)
+  @Stream()
+  public async *context(): AsyncGenerator<string> {
+    try {
+      for (let i = 0; i < 4; i++) {
+        yield `${i}:${requestContext.get('user')};`;
+      }
+    } finally {
+      state.errors.push(requestContext.get('user'));
+    }
+  }
+
+  @Sse('/context-sse')
+  @Middleware(UserMiddleware)
+  public async *contextSse(): AsyncGenerator<string> {
+    yield 'first';
+    yield requestContext.get('user') as string;
+  }
+
+  @Get('/promises')
+  @Stream()
+  public promises(): unknown[] {
+    return [later({ id: 1 }, 5), { id: 2 }, later({ id: 3 }), later({ id: 4 }, 3)];
+  }
+
+  @Get('/promises-text')
+  @Stream()
+  public *promisesText(): Generator<unknown> {
+    yield later('a');
+    yield 'b';
+    yield later('c');
+  }
+
+  @Sse('/promises-sse')
+  public promisesSse(): Promise<string>[] {
+    return [later('a') as Promise<string>, later('b') as Promise<string>];
+  }
+
+  @Get('/promises-failing')
+  @Stream({ onError: (error) => state.errors.push(error) })
+  public promisesFailing(): unknown[] {
+    // the last ones fail long before their turn
+    return [later({ id: 1 }, 20), { id: 2 }, failing('row 3 failed'), failing('row 4 failed')];
+  }
+
+  @Get('/promises-failing-start')
+  @Stream()
+  public promisesFailingStart(): unknown[] {
+    return [failing('row 1 failed')];
+  }
+
+  @Get('/json')
+  @SetHeader('Content-Type', 'application/json')
+  @Stream()
+  public *json(): Generator<string> {
+    yield '[1,';
+    yield '2]';
+  }
+
+  @Get('/json-middleware')
+  @Middleware(TagMiddleware)
+  @SetHeader('Content-Type', 'application/json')
+  @Status(202)
+  public jsonMiddleware(): ReadableStream {
+    return fromText('[1]');
+  }
+
+  @Get('/json-response')
+  @SetHeader('Content-Type', 'application/json')
+  public jsonResponse(): Response {
+    return new Response(fromText('[1]'));
+  }
+
+  @Get('/json-response-own')
+  @SetHeader('Content-Type', 'application/json')
+  public jsonResponseOwn(): Response {
+    return new Response('a,b', { headers: { 'content-type': 'text/csv' } });
+  }
+}
+
+let itemsApp: ReturnType<typeof createApp> | undefined;
+
+async function callItems(path: string, headers?: HeadersInit): Promise<Response> {
+  // one application, so concurrent requests share its request context
+  const app = await (itemsApp ??= createApp({
+    cfg: { requestLogging: false, logLevel: 'error' },
+    configFile: false,
+    setup: (instance) => {
+      instance.container.bind(ItemsController);
+    },
+  }));
+
+  requestContext = app.container.get(RequestContext);
+
+  return app.fetch(new Request(`http://localhost/stream-items${path}`, { headers }));
 }
 
 async function createStreamApp() {
@@ -783,6 +897,116 @@ describe('streaming responses', () => {
       expect(response.headers.get('content-type')).toBe('application/octet-stream');
       expect(response.headers.get('content-disposition')).toBe('attachment');
       expect(response.headers.has('content-length')).toBe(false);
+    });
+  });
+
+  describe('the request context', () => {
+    // the client reads from outside the request, as the socket of a server does
+    it('is there for every chunk of @Stream', async () => {
+      const [ann, bob] = await Promise.all([
+        callItems('/context', { 'x-user': 'ann' }).then((response) => response.text()),
+        callItems('/context', { 'x-user': 'bob' }).then((response) => response.text()),
+      ]);
+
+      expect(ann).toBe('0:ann;1:ann;2:ann;3:ann;');
+      expect(bob).toBe('0:bob;1:bob;2:bob;3:bob;');
+    });
+
+    it('is there for every event of @Sse', async () => {
+      const response = await callItems('/context-sse', { 'x-user': 'ann' });
+
+      expect(await response.text()).toBe('data: first\n\ndata: ann\n\n');
+    });
+
+    it('is there when the client disconnects and the source is closed', async () => {
+      state.errors = [];
+
+      const response = await callItems('/context', { 'x-user': 'ann' });
+
+      await response.body!.cancel();
+      await vi.waitFor(() => expect(state.errors).toEqual(['ann']));
+    });
+  });
+
+  describe('a source of promises', () => {
+    it('is sent as the values of the promises, in order', async () => {
+      const response = await callItems('/promises');
+
+      expect(response.headers.get('content-type')).toBe('application/x-ndjson');
+      expect(await response.text()).toBe('{"id":1}\n{"id":2}\n{"id":3}\n{"id":4}\n');
+    });
+
+    it('takes the content type from the value of the first one', async () => {
+      const response = await callItems('/promises-text');
+
+      expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+      expect(await response.text()).toBe('abc');
+    });
+
+    it('is waited for by @Sse as well', async () => {
+      expect(await (await callItems('/promises-sse')).text()).toBe('data: a\n\ndata: b\n\n');
+    });
+
+    it('cuts the stream off where a promise failed, without an unhandled rejection', async () => {
+      state.errors = [];
+
+      const unhandled = vi.fn<(error: unknown) => void>();
+
+      process.on('unhandledRejection', unhandled);
+
+      try {
+        const response = await callItems('/promises-failing');
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        let text = '';
+
+        await expect(
+          (async () => {
+            for (;;) {
+              const { value, done } = await reader.read();
+
+              if (done) {
+                return;
+              }
+
+              text += decoder.decode(value);
+            }
+          })(),
+        ).rejects.toThrow('row 3 failed');
+
+        expect(text).toBe('{"id":1}\n{"id":2}\n');
+        expect(state.errors).toEqual([expect.objectContaining({ message: 'row 3 failed' })]);
+        await later(undefined, 5);
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off('unhandledRejection', unhandled);
+      }
+    });
+
+    it('answers with an error when the first one fails', async () => {
+      expect((await callItems('/promises-failing-start')).status).toBe(500);
+    });
+  });
+
+  describe("@SetHeader('Content-Type', 'application/json')", () => {
+    it('names the type of a stream', async () => {
+      const response = await callItems('/json');
+
+      expect(response.headers.get('content-type')).toBe('application/json');
+      expect(await response.json()).toEqual([1, 2]);
+    });
+
+    it('names the type of a stream on a route with middlewares', async () => {
+      const response = await callItems('/json-middleware');
+
+      expect(response.status).toBe(202);
+      expect(response.headers.get('x-mw')).toBe('yes');
+      expect(response.headers.get('content-type')).toBe('application/json');
+    });
+
+    it('names the type of a response that has none, and leaves the type of another alone', async () => {
+      expect((await callItems('/json-response')).headers.get('content-type')).toBe('application/json');
+      expect((await callItems('/json-response-own')).headers.get('content-type')).toBe('text/csv');
     });
   });
 });

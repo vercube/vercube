@@ -273,6 +273,7 @@ export class RequestHandler {
       simple,
       observesResponse,
       staticResponse: staticActions && actions.length > 0 && !observesResponse ? this.foldActions(actions) : undefined,
+      declaresJson: staticActions && actions.length > 0 && this.declaresJson(actions),
       asyncArgs,
       maybeAsyncArgs: !asyncArgs && args.some((arg) => MetadataResolver.isValidatedArg(arg)),
       // The body can only be read once. Where something may read it after the
@@ -792,12 +793,12 @@ export class RequestHandler {
 
     if (result instanceof Promise) {
       return result.then(
-        (value: unknown) => this.createSimpleResponse(value, fixed),
+        (value: unknown) => this.createSimpleResponse(value, fixed, data.declaresJson),
         (error: unknown) => this.handleStaticError(error, fixed),
       );
     }
 
-    return this.createSimpleResponse(result, fixed);
+    return this.createSimpleResponse(result, fixed, data.declaresJson);
   }
 
   /**
@@ -818,14 +819,15 @@ export class RequestHandler {
   }
 
   /**
-   * Runs static actions once and keeps what they make of a response.
+   * Runs static actions on a response.
    *
    * @param {MetadataTypes.Action[]} actions - The actions of a route, all of them static
-   * @returns {RouterTypes.StaticResponse} The folded actions
+   * @param {Response} response - The response they start from
+   * @returns {Response} What they make of it
    * @private
    */
-  private foldActions(actions: MetadataTypes.Action[]): RouterTypes.StaticResponse {
-    let source = this.createInitialResponse();
+  private runStaticActions(actions: MetadataTypes.Action[], response: Response): Response {
+    let source = response;
 
     for (const action of actions) {
       // a static action does not read the request, so there is none to hand it
@@ -835,6 +837,31 @@ export class RequestHandler {
         source = this.processOverrideResponse(override, source);
       }
     }
+
+    return source;
+  }
+
+  /**
+   * Whether static actions set the content type every response starts with,
+   * seen by running them on a response that starts without one.
+   *
+   * @param {MetadataTypes.Action[]} actions - The actions of a route, all of them static
+   * @returns {boolean} True when one of them asked for `application/json`
+   * @private
+   */
+  private declaresJson(actions: MetadataTypes.Action[]): boolean {
+    return this.runStaticActions(actions, new FastResponse()).headers.get('content-type') === DEFAULT_CONTENT_TYPE;
+  }
+
+  /**
+   * Runs static actions once and keeps what they make of a response.
+   *
+   * @param {MetadataTypes.Action[]} actions - The actions of a route, all of them static
+   * @returns {RouterTypes.StaticResponse} The folded actions
+   * @private
+   */
+  private foldActions(actions: MetadataTypes.Action[]): RouterTypes.StaticResponse {
+    const source = this.runStaticActions(actions, this.createInitialResponse());
 
     // The same rules as `createFinalResponse`: a handler without a result
     // answers 204 unless an action picked a status, and never claims to be JSON.
@@ -1157,17 +1184,18 @@ export class RequestHandler {
    */
   private complete(state: Pipeline): Response {
     const { response, result } = state;
+    const { declaresJson } = state.route.data;
 
     // A response of the handler's own gets the headers middlewares and actions
     // set on the intermediate one.
     if (result instanceof Response) {
-      return mergeResponseHeaders(result, response);
+      return mergeResponseHeaders(result, response, true, declaresJson);
     }
 
     // A stream is answered like a response of the handler's own, except that it
     // takes the status the actions and middlewares chose.
     if (isStream(result)) {
-      return createStreamResponse(result, response.status, response);
+      return createStreamResponse(result, response.status, response, declaresJson);
     }
 
     // No middleware set a header or a status, so the response is the one a
@@ -1256,17 +1284,18 @@ export class RequestHandler {
    *
    * @param handlerResponse - The value returned by the route handler
    * @param fixed - The folded static actions of the route, when it has any
+   * @param declaresJson - Whether those actions set `application/json` themselves
    * @returns The final Response object
    * @private
    */
-  private createSimpleResponse(handlerResponse: unknown, fixed?: RouterTypes.StaticResponse): Response {
+  private createSimpleResponse(handlerResponse: unknown, fixed?: RouterTypes.StaticResponse, declaresJson?: boolean): Response {
     if (fixed !== undefined) {
       if (handlerResponse instanceof Response) {
-        return mergeResponseHeaders(handlerResponse, fixed.source);
+        return mergeResponseHeaders(handlerResponse, fixed.source, true, declaresJson);
       }
 
       if (isStream(handlerResponse)) {
-        return createStreamResponse(handlerResponse, fixed.source.status, fixed.source);
+        return createStreamResponse(handlerResponse, fixed.source.status, fixed.source, declaresJson);
       }
 
       if (handlerResponse === undefined) {
@@ -1827,14 +1856,20 @@ function isStream(value: unknown): value is ReadableStream<Uint8Array> {
  * @param {ReadableStream<Uint8Array>} stream - The stream
  * @param {number} status - The status to answer with
  * @param {Response} [source] - The intermediate response, when the route has one
+ * @param {boolean} [declaresJson] - Whether the route itself set `application/json`, see `mergeResponseHeaders`
  * @returns {Response} The streaming response
  */
-function createStreamResponse(stream: ReadableStream<Uint8Array>, status: number, source?: Response): Response {
+function createStreamResponse(
+  stream: ReadableStream<Uint8Array>,
+  status: number,
+  source?: Response,
+  declaresJson?: boolean,
+): Response {
   markLiveStream(stream);
 
   const type = getStreamType(stream);
   const created = new FastResponse(stream, { status, headers: type ? { 'content-type': type } : undefined });
-  const response = source ? mergeResponseHeaders(created, source) : created;
+  const response = source ? mergeResponseHeaders(created, source, true, declaresJson) : created;
 
   if (!response.headers.has('content-type')) {
     response.headers.set('content-type', getStreamGuessedType(stream) ?? 'application/octet-stream');
@@ -1970,9 +2005,15 @@ function isRedirectOrCreated(status: number): boolean {
  *   (`REPRESENTATION_HEADERS`) apply to the target; false for responses the framework did not ask for,
  *   such as an error response, so a `@SetHeader('Content-Type', ...)` meant for the handler does not mislabel them.
  *   Those responses do not get `SUCCESS_ONLY_HEADERS` either
+ * @param {boolean} [declaresJson] - Whether the route itself set the initial content type, which is copied then
  * @returns {Response} The target with merged headers, or a copy of it when its headers are immutable
  */
-function mergeResponseHeaders(target: Response, source: Response, ownsBody: boolean = true): Response {
+function mergeResponseHeaders(
+  target: Response,
+  source: Response,
+  ownsBody: boolean = true,
+  declaresJson: boolean = false,
+): Response {
   // `Response.error()` is a network error - it has no headers to merge into.
   if (target.type === 'error') {
     return target;
@@ -1981,7 +2022,7 @@ function mergeResponseHeaders(target: Response, source: Response, ownsBody: bool
   const additions: [string, string][] = [];
 
   for (const [key, value] of source.headers) {
-    if (key === 'set-cookie' || INITIAL_RESPONSE_HEADERS[key] === value) {
+    if (key === 'set-cookie' || (INITIAL_RESPONSE_HEADERS[key] === value && !declaresJson)) {
       continue;
     }
 

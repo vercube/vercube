@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { CoreErrors } from '../Errors/Catalog';
 import { getFileContentType } from './Mine';
 
@@ -86,6 +87,29 @@ function isAbortError(error: unknown): boolean {
 }
 
 /**
+ * Checks whether an item of a source is something to wait for.
+ *
+ * @param {unknown} value - The item
+ * @returns {boolean} True for a promise or any other thenable
+ */
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function';
+}
+
+/**
+ * Keeps a promise that fails before its turn from ending the process as an
+ * unhandled rejection. The failure is still seen by whoever awaits it.
+ *
+ * @param {unknown} value - An item of a source
+ * @returns {void}
+ */
+function guardRejection(value: unknown): void {
+  if (isThenable(value)) {
+    value.then(undefined, () => {});
+  }
+}
+
+/**
  * Returns an iterator over a sync or async iterable.
  *
  * @param {unknown} source - The source
@@ -101,6 +125,12 @@ export function getStreamIterator(source: unknown, refuse: () => TypeError): Asy
     }
 
     if (typeof (source as Iterable<unknown>)[Symbol.iterator] === 'function') {
+      if (Array.isArray(source)) {
+        for (const item of source) {
+          guardRejection(item);
+        }
+      }
+
       return (source as Iterable<unknown>)[Symbol.iterator]();
     }
   }
@@ -150,7 +180,12 @@ export function closeStreamIterator(
  * is ready, items are taken until they fill `SYNC_BATCH_BYTES` and leave as
  * one chunk. Nothing is held back by that, as such a source cannot wait
  * between two items anyway, and a long one is still only produced as fast as
- * it is read.
+ * it is read. An item that is a promise is waited for, as `for await` does,
+ * and starts a chunk of its own.
+ *
+ * The source runs in the asynchronous context this was called in, such as the
+ * one of the request. The runtime asks for more from wherever the socket
+ * drained, where that context is gone.
  *
  * @param {AsyncIterator<unknown> | Iterator<unknown>} iterator - The source iterator
  * @param {IterableStreamOptions} options - How to encode items and where to report errors
@@ -161,6 +196,7 @@ export async function iterableToStream(
   options: IterableStreamOptions,
 ): Promise<ReadableStream<Uint8Array>> {
   const { encode, onError } = options;
+  const inContext = AsyncLocalStorage.snapshot();
 
   const firstResult = iterator.next();
   // An iterator that answers without a promise has every item at hand.
@@ -171,7 +207,7 @@ export async function iterableToStream(
 
   if (!first.done) {
     try {
-      pending = encode(first.value);
+      pending = encode(isThenable(first.value) ? await first.value : first.value);
     } catch (error) {
       // The source is paused at its first `yield`; close it so `finally` runs.
       closeStreamIterator(iterator);
@@ -184,6 +220,9 @@ export async function iterableToStream(
   // What a synchronous source failed with while a chunk was being filled. The
   // chunk is sent first, and the failure ends the stream on the next pull.
   let failed: { error: unknown } | undefined;
+  // The promise a synchronous source came to while a chunk was being filled,
+  // whose value starts the next one.
+  let waiting: PromiseLike<unknown> | undefined;
 
   const stop = (): void => {
     closed = true;
@@ -221,7 +260,8 @@ export async function iterableToStream(
   /**
    * Sends a chunk of a synchronous source together with the items that
    * follow it, up to `SYNC_BATCH_BYTES`, and closes the stream when the source
-   * ended on the way. A failure on the way is kept for the next pull: erroring
+   * ended on the way. An item that has to be waited for is left for the next
+   * pull. A failure on the way is kept for the next pull as well: erroring
    * a stream drops what it has queued, and what was taken before the failure
    * has to reach the client first, as it does for an asynchronous source.
    *
@@ -239,6 +279,13 @@ export async function iterableToStream(
 
         if (result.done) {
           ended = true;
+          break;
+        }
+
+        if (isThenable(result.value)) {
+          waiting = result.value;
+          // it may fail before the client asks for it
+          guardRejection(waiting);
           break;
         }
 
@@ -260,6 +307,60 @@ export async function iterableToStream(
     }
   };
 
+  /**
+   * Sends the next chunk.
+   *
+   * @param {ReadableStreamDefaultController<Uint8Array>} controller - The controller of the stream
+   * @returns {Promise<void>} Resolves once the chunk is queued or the stream has ended
+   */
+  const pull = async (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
+    if (failed) {
+      fail(controller, failed.error);
+      return;
+    }
+
+    try {
+      let chunk: Uint8Array | null;
+
+      if (waiting) {
+        const item = waiting;
+
+        waiting = undefined;
+        chunk = encode(await item);
+      } else if (pending === undefined) {
+        const { value, done } = await iterator.next();
+
+        chunk = done ? null : encode(isThenable(value) ? await value : value);
+      } else {
+        chunk = pending;
+        pending = undefined;
+      }
+
+      if (closed) {
+        return;
+      }
+
+      if (chunk === null) {
+        stop();
+        controller.close();
+        return;
+      }
+
+      if (sync) {
+        sendBatch(controller, chunk);
+        return;
+      }
+
+      controller.enqueue(chunk);
+    } catch (error) {
+      if (closed) {
+        return;
+      }
+
+      fail(controller, error);
+    }
+  };
+
   return new ReadableStream<Uint8Array>({
     start(controller) {
       const beat = options.heartbeat;
@@ -278,51 +379,11 @@ export async function iterableToStream(
       }
     },
 
-    async pull(controller) {
-      if (failed) {
-        fail(controller, failed.error);
-        return;
-      }
-
-      try {
-        let chunk: Uint8Array | null;
-
-        if (pending === undefined) {
-          const { value, done } = await iterator.next();
-          chunk = done ? null : encode(value);
-        } else {
-          chunk = pending;
-          pending = undefined;
-        }
-
-        if (closed) {
-          return;
-        }
-
-        if (chunk === null) {
-          stop();
-          controller.close();
-          return;
-        }
-
-        if (sync) {
-          sendBatch(controller, chunk);
-          return;
-        }
-
-        controller.enqueue(chunk);
-      } catch (error) {
-        if (closed) {
-          return;
-        }
-
-        fail(controller, error);
-      }
-    },
+    pull: (controller) => inContext(pull, controller),
 
     cancel() {
       stop();
-      closeStreamIterator(iterator, onError);
+      inContext(closeStreamIterator, iterator, onError);
     },
   });
 }

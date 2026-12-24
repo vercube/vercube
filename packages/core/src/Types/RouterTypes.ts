@@ -95,6 +95,13 @@ export namespace RouterTypes {
      * route without actions, and for one that observes the response.
      */
     staticResponse?: RouterTypes.StaticResponse;
+    /**
+     * True when an action of the route sets the content type to the one every
+     * response starts with. A response built elsewhere, such as a stream, is
+     * not given that one unless somebody asked for it, which the value alone
+     * does not tell.
+     */
+    declaresJson?: boolean;
     /** Controller class name, resolved once in `RequestHandler.prepareHandler`. */
     controller?: string;
     /** Route template this handler was registered under, set by `Router.addRoute`. */
