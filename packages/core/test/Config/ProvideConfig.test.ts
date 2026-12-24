@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Controller, createApp, Get, loadVercubeConfig, provideConfig, RuntimeConfig } from '../../src';
+import type { ConfigTypes } from '../../src';
 
 @Controller('/provided')
 class ProvidedController {
@@ -74,10 +75,47 @@ describe('provideConfig()', () => {
         vi.stubEnv('NODE_ENV', undefined);
         expect(await loadVercubeConfig({}, options)).toMatchObject({ production: false, dev: true });
       }
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
-      // `.env` is for the application: it did not switch the mode before, and does not now
+  it('gets the mode from the NODE_ENV of the `.env` file, unless something else decides', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vercube-dotenv-'));
+    const load = async (overrides: ConfigTypes.Config = {}): Promise<{ production?: boolean; dev?: boolean }> => {
+      const { production, dev } = await loadVercubeConfig(overrides, { cwd: root });
+
+      return { production, dev };
+    };
+
+    try {
       writeFileSync(join(root, '.env'), 'NODE_ENV=production');
-      expect(await loadVercubeConfig({}, { cwd: root })).toMatchObject({ production: false, dev: true });
+
+      // The environment of the process wins over the file. First, as c12 lets
+      // a file replace what it once took from a file.
+      vi.stubEnv('NODE_ENV', 'development');
+      expect(await load()).toEqual({ production: false, dev: true });
+
+      vi.stubEnv('NODE_ENV', undefined);
+      expect(await load()).toEqual({ production: true, dev: false });
+      expect(await load({ production: false, dev: true })).toEqual({ production: false, dev: true });
+
+      // the configuration names another file, which is read last
+      vi.stubEnv('NODE_ENV', undefined);
+      rmSync(join(root, '.env'));
+      writeFileSync(join(root, '.env.live'), 'NODE_ENV=production');
+      writeFileSync(
+        join(root, 'vercube.config.mjs'),
+        `export default { c12: { dotenv: { cwd: ${JSON.stringify(root)}, fileName: '.env.live' } } };`,
+      );
+      expect(await load()).toEqual({ production: true, dev: false });
+
+      // what the configuration says wins over both
+      vi.stubEnv('NODE_ENV', undefined);
+      writeFileSync(join(root, '.env'), 'NODE_ENV=production');
+      writeFileSync(join(root, 'vercube.config.mjs'), 'export default { production: false, dev: true };');
+      expect(await load()).toEqual({ production: false, dev: true });
     } finally {
       vi.unstubAllEnvs();
       rmSync(root, { recursive: true, force: true });
