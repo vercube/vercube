@@ -48,8 +48,8 @@ const MOUNT_FIX =
 export const QueueErrors = defineErrorCatalog('VERCUBE_QUEUE', {
   MANAGER_CLOSED: {
     message: (_: Refused) => 'The queue manager is closed',
-    why: '`QueueManager.ping()` was called after `QueueManager.close()`, which runs when the application closes. A closed manager has no strategy left to ask.',
-    fix: 'Call `ping()` only while the application is running. In a test, create a new application with `createTestApp()` instead of reusing a closed one.',
+    why: 'A method such as `QueueManager.add()` or `QueueManager.ping()` was called after `QueueManager.close()`, which runs when the application closes. A closed manager does not connect again, as nothing would close that connection.',
+    fix: 'Publish jobs only while the application is running, and await the calls to `add()` so none is left for after the shutdown. In a test, create a new application with `createTestApp()` instead of reusing a closed one.',
     create: refused,
   },
   STRATEGY_NOT_MOUNTED: {
@@ -60,7 +60,7 @@ export const QueueErrors = defineErrorCatalog('VERCUBE_QUEUE', {
   },
   STRATEGY_CLOSED: {
     message: ({ name }: Refused & { name: string }) => `The queue strategy "${name}" was closed`,
-    why: 'The strategy was unmounted, or the manager was closed, while `QueueManager.ping()` was waiting for it to initialize.',
+    why: 'The strategy was unmounted, or the manager was closed, while `QueueManager.add()` or `QueueManager.ping()` was waiting for it to initialize.',
     fix: 'Do not call `QueueManager.unmount()` or `QueueManager.close()` while the strategy is still in use. A health check that reports this during shutdown can be ignored.',
     create: refused,
   },
@@ -243,8 +243,8 @@ export const QueueErrors = defineErrorCatalog('VERCUBE_QUEUE', {
   },
   RABBITMQ_NOT_CONNECTED: {
     message: (_: Refused) => 'RabbitMQ strategy is not connected',
-    why: '`RabbitMQStrategy` has no open connection: `initialize()` did not finish or failed, or the strategy was closed.',
-    fix: 'Mount the strategy in the `strategies` option of `QueuePlugin` and wait for the application to start before using it. Do not use the strategy after `QueueManager.close()`.',
+    why: '`RabbitMQStrategy` has no open connection: the broker went away and the strategy has not reconnected yet, `initialize()` did not finish or failed, or the strategy was closed.',
+    fix: 'Check that the broker is running and look for the `RabbitMQStrategy` errors in the log. If it never connected, mount the strategy in the `strategies` option of `QueuePlugin` and wait for the application to start before using it. Do not use the strategy after `QueueManager.close()`.',
     create: refused,
   },
   RABBITMQ_CHANNEL_CLOSED: {
