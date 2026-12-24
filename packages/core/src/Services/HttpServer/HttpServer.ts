@@ -3,7 +3,6 @@ import { Container, Inject } from '@vercube/di';
 import { Logger } from '@vercube/logger';
 import { serve } from 'srvx';
 import { tryServeSpaIndex } from '../../Common/ServeStatic';
-import { CoreErrors } from '../../Errors/Catalog';
 import { ownsSignals } from '../../Utils/Health';
 import { getRequestPathname } from '../../Utils/Url';
 import { ResponseCompressor } from '../Compression/ResponseCompressor';
@@ -166,6 +165,15 @@ export class HttpServer {
   private fRouteCors: ResponseCors | undefined;
 
   /**
+   * Logs what an `origin` function of the CORS options threw. The request it
+   * was asked about is answered as for an origin that is not allowed.
+   * @private
+   */
+  private readonly fReportCors = (error: unknown): void => {
+    this.gContainer.getOptional(Logger)?.error('HttpServer::cors: the origin function failed, the origin is not allowed', error);
+  };
+
+  /**
    * Adds the security headers, `null` while `securityHeaders` is off.
    * @private
    */
@@ -249,7 +257,7 @@ export class HttpServer {
     const compressor = await ResponseCompressor.create(config.compression);
 
     this.fCompressor = compressor;
-    this.fCors = ResponseCors.create(config.cors);
+    this.fCors = ResponseCors.create(config.cors, this.fReportCors);
     this.fSecurityHeaders = ResponseSecurityHeaders.create(config.securityHeaders);
     this.gStaticRequestHandler.setPrecompressed(compressor?.precompressed ? (header) => compressor.accepted(header) : null);
 
@@ -488,7 +496,7 @@ export class HttpServer {
    * @private
    */
   private get routeCors(): ResponseCors {
-    return (this.fRouteCors ??= new ResponseCors());
+    return (this.fRouteCors ??= new ResponseCors(undefined, this.fReportCors));
   }
 
   /**
@@ -543,7 +551,7 @@ export class HttpServer {
 
       if (allowed.length > 0) {
         response.headers.set('allow', allowed.join(', '));
-        throw CoreErrors.METHOD_NOT_ALLOWED();
+        throw this.gRequestHandler.createMissError(true);
       }
 
       const spaResponse = await tryServeSpaIndex(request, this.fSpaPublicDir);
@@ -552,7 +560,7 @@ export class HttpServer {
         return spaResponse;
       }
 
-      throw CoreErrors.ROUTE_NOT_FOUND();
+      throw this.gRequestHandler.createMissError(false);
     });
   }
 

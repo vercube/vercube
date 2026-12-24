@@ -1,8 +1,16 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
-import { BaseMiddleware, Controller, createApp, Get, GlobalMiddlewareRegistry } from '../../src';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { BaseMiddleware, Controller, createApp, ErrorHandlerProvider, Get, GlobalMiddlewareRegistry } from '../../src';
+import { isSharedError } from '../../src/Utils/Errors';
 import type { App } from '../../src';
+
+// only this one: with every function of the module spied on, a read stream never delivers on Node 24
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+
+  return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
+});
 
 const order: string[] = [];
 
@@ -112,6 +120,41 @@ describe('requests no route handles', () => {
     const response = await app.fetch(new Request('http://localhost/t/ok', { method: 'OPTIONS' }));
 
     expect(response.headers.get('x-late')).toBe('yes');
+  });
+
+  it('should not open a file whose response a middleware replaces', async () => {
+    const app = await boot();
+    const url = `http://localhost/${basename(dir)}/file.txt`;
+    const opened = vi.mocked(createReadStream);
+
+    opened.mockClear();
+
+    const replaced = await app.fetch(new Request(url, { headers: { 'x-block-after': 'yes' } }));
+
+    expect(replaced.status).toBe(403);
+    expect(await replaced.text()).toBe('blocked after');
+    expect(opened).not.toHaveBeenCalled();
+
+    // one that is read is opened, and closed when the client goes away half way
+    const reader = (await app.fetch(new Request(url))).body!.getReader();
+
+    expect((await reader.read()).done).toBe(false);
+    expect(opened).toHaveBeenCalledTimes(1);
+
+    await reader.cancel();
+    expect(opened.mock.results[0].value.destroyed).toBe(true);
+  });
+
+  it('should not treat a miss as an error to log, with and without a directory to look in', async () => {
+    const app = await boot();
+    const handleError = vi.spyOn(app.container.get(ErrorHandlerProvider), 'handleError');
+
+    expect((await app.fetch(new Request('http://localhost/nope'))).status).toBe(404);
+    expect((await app.fetch(new Request('http://localhost/t/ok', { method: 'PUT' }))).status).toBe(405);
+    expect((await app.fetch(new Request(`http://localhost/${basename(dir)}/nope.txt`))).status).toBe(404);
+
+    // the log leaves these out by the instance, see `shareError()`
+    expect(handleError.mock.calls.map(([error]) => isSharedError(error))).toEqual([true, true, true]);
   });
 
   it('should serve static files through global middlewares, with HEAD and 304', async () => {
