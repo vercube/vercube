@@ -112,7 +112,7 @@ export class BuildCommand extends BaseCommand {
       root,
       directory: resolve(root, this.out),
       protect: [resolve(root, app.config.build?.output?.dir ?? 'dist')],
-      publicDirs: (app.config.server?.static?.dirs ?? ['public']).map((dir) => resolve(root, dir)),
+      publicDirs: app.config.server?.static?.dirs ?? ['public'],
       paths: requested,
       githubPages: true,
     });
