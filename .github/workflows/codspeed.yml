@@ -22,7 +22,9 @@ concurrency:
   cancel-in-progress: true
 
 # The in-process benches (`*.bench.ts`) under CodSpeed's CPU simulation: it
-# counts instructions instead of timing them. The numbers that count come from
+# counts instructions instead of timing them. Every bench goes through
+# `repeat()` or `repeatAsync()` of `Bench/Repeat.ts`: without it the same code
+# moves by up to 60% from one run to the next. The numbers that count come from
 # real sockets: a red check is a reason to run `pnpm bench:ladder` on the base
 # and on the branch before believing it.
 jobs:
