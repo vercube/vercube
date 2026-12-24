@@ -5,7 +5,12 @@ import { BaseMiddleware, Controller, createApp, ErrorHandlerProvider, Get, Globa
 import { isSharedError } from '../../src/Utils/Errors';
 import type { App } from '../../src';
 
-vi.mock('node:fs', { spy: true });
+// only this one: with every function of the module spied on, a read stream never delivers on Node 24
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+
+  return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
+});
 
 const order: string[] = [];
 
