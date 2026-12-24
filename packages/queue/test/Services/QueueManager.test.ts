@@ -149,6 +149,112 @@ describe('QueueManager', () => {
     });
   });
 
+  describe('publishing once closed', () => {
+    it('should refuse a job instead of connecting again', async () => {
+      const strategy = await mountRecording();
+
+      await manager.add({ queue: 'emails', job: 'welcome', payload: {} });
+      await manager.close();
+
+      await expect(manager.add({ queue: 'emails', job: 'welcome', payload: {} })).rejects.toMatchObject({
+        operation: 'add',
+        message: expect.stringContaining('closed'),
+      });
+      await expect(manager.addMany({ queue: 'emails', job: 'welcome', payloads: [{}] })).rejects.toMatchObject({
+        operation: 'addMany',
+      });
+      expect(strategy.initialized).toBe(1);
+      expect(strategy.published).toHaveLength(1);
+    });
+
+    it('should let a job still running publish, and refuse one while the strategy closes', async () => {
+      const strategy = await mountRecording();
+      const add = (): Promise<unknown> => manager.add({ queue: 'reports', job: 'nightly', payload: {} });
+      let release!: () => void;
+      let whileClosing: Promise<unknown> | undefined;
+
+      manager.registerConsumer(
+        registration({
+          handler: async () => {
+            await new Promise<void>((resolve) => (release = resolve));
+            await add();
+          },
+        }),
+      );
+      await manager.start();
+
+      const running = strategy.deliver('emails', { job: 'welcome' });
+      const handle = strategy.consumers.get('emails')!;
+
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.spyOn(strategy, 'close').mockImplementation(async () => {
+        whileClosing = add().catch((error: Error) => error);
+      });
+      // stopping waits for the job, as every transport does
+      const stop = vi.spyOn(manager as unknown as { stopConsumers(): Promise<void> }, 'stopConsumers').mockReturnValue(running);
+
+      const closing = manager.close();
+
+      release();
+      await closing;
+
+      expect(handle).toBeDefined();
+      expect(stop).toHaveBeenCalled();
+      expect(strategy.published.map((job) => job.queue)).toEqual(['reports']);
+      expect(await whileClosing).toMatchObject({ operation: 'add', message: expect.stringContaining('closed') });
+    });
+
+    it('should lose a retry whose backoff ends after the manager closed, and say so', async () => {
+      const strategy = await mountRecording();
+
+      manager.registerConsumer(
+        registration({ handler: () => Promise.reject(new Error('boom')), options: { attempts: 2, backoff: 5 } }),
+      );
+      await manager.start();
+      await strategy.deliver('emails', { job: 'welcome' });
+      await manager.close();
+      await manager.drain();
+
+      expect(strategy.published).toHaveLength(0);
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to schedule retry'),
+        expect.objectContaining({ message: expect.stringContaining('closed') }),
+        expect.anything(),
+      );
+    });
+
+    it('should close a strategy that was still connecting when the manager closed', async () => {
+      const strategy = await mountRecording();
+      let connected!: () => void;
+
+      vi.spyOn(strategy, 'initialize').mockReturnValue(new Promise<void>((resolve) => (connected = resolve)) as never);
+
+      const adding = manager.add({ queue: 'emails', job: 'welcome', payload: {} });
+
+      await vi.waitFor(() => expect(connected).toBeTypeOf('function'));
+      await manager.close();
+      expect(strategy.closed).toBe(1);
+
+      connected();
+
+      await expect(adding).rejects.toThrow('was closed');
+      expect(strategy.closed).toBe(2);
+      expect(strategy.published).toHaveLength(0);
+    });
+
+    it('should work again once it is started again', async () => {
+      const strategy = await mountRecording();
+
+      await manager.start();
+      await manager.close();
+      await manager.start();
+
+      await expect(manager.add({ queue: 'emails', job: 'welcome', payload: {} })).resolves.toBeDefined();
+      await expect(manager.ping()).resolves.toBeUndefined();
+      expect(strategy.initialized).toBe(2);
+    });
+  });
+
   describe('replacing a mount', () => {
     it('should close the strategy a new mount under the same name replaces', async () => {
       const first = await mountRecording();
@@ -816,6 +922,70 @@ describe('QueueManager', () => {
   });
 
   describe('failures and retries', () => {
+    it('should give every attempt the same payload when the schema transforms it', async () => {
+      const seen: unknown[] = [];
+      const failed: unknown[] = [];
+
+      // cents to euros: applied to its own result, 5000 becomes 50, then 0.5
+      const schema = {
+        '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => ({ value: (value as number) / 100 }) },
+      } as unknown as typeof idSchema;
+
+      await manager.mount({ strategy: MemoryStrategy });
+      manager.registerHook('failed', {
+        strategy: 'default',
+        queue: 'emails',
+        source: 'Hooks.failed',
+        hook: (_error: Error, context: QueueTypes.JobContext) => void failed.push(context.payload),
+      } as QueueTypes.HookRegistration);
+      manager.registerConsumer(
+        registration({
+          handler: async (payload) => {
+            seen.push(payload);
+
+            throw new Error('boom');
+          },
+          options: { schema, attempts: 3 },
+        }),
+      );
+      await manager.start();
+      await manager.add({ queue: 'emails', job: 'welcome', payload: 5000 });
+      await vi.waitFor(() => expect(seen).toHaveLength(3));
+
+      expect(seen).toEqual([50, 50, 50]);
+      // hooks still see what the handler saw
+      expect(failed).toEqual([50, 50, 50]);
+    });
+
+    it.each([
+      ['nothing', undefined, 'The handler threw a value that is not an error'],
+      ['null', null, 'The handler threw a value that is not an error'],
+      ['an object without a message', Object.create(null), 'The handler threw a value that is not an error'],
+      ['a string', 'out of stock', 'out of stock'],
+    ])('should retry a handler that rejects with %s', async (_name, reason, message) => {
+      const strategy = await mountRecording();
+      const hook = vi.fn();
+
+      manager.registerHook('failed', {
+        strategy: 'default',
+        queue: 'emails',
+        source: 'Hooks.failed',
+        hook,
+      } as QueueTypes.HookRegistration);
+      manager.registerConsumer(registration({ handler: () => Promise.reject(reason), options: { attempts: 2 } }));
+      await manager.start();
+
+      await strategy.deliver('emails', { job: 'welcome' });
+
+      expect(strategy.published).toHaveLength(1);
+      expect(hook).toHaveBeenCalledWith(expect.objectContaining({ message }), expect.anything());
+      expect(hook.mock.calls[0][0]).toBeInstanceOf(Error);
+      expect(manager.inspect().metrics[0]).toMatchObject({ retried: 1, lastError: message });
+
+      // out of attempts, the transport has to learn of the failure
+      await expect(strategy.deliver('emails', { job: 'welcome', attempt: 2, attempts: 2 })).rejects.toThrow(message);
+    });
+
     it('should republish a failed job for its next attempt', async () => {
       const strategy = await mountRecording();
 

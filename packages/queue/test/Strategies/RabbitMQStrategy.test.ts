@@ -1,6 +1,6 @@
 import { Container } from '@vercube/di';
 import { Logger } from '@vercube/logger';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RabbitMQStrategy, toAmqpPriority } from '../../src/Strategies/RabbitMQStrategy';
 import { ATTEMPT_HEADER, JOB_HEADER } from '../../src/Utils/Job';
 import type { QueueTypes } from '../../src/Types/QueueTypes';
@@ -16,14 +16,26 @@ const state = vi.hoisted(() => ({
   consumeErrorOnce: null as Error | null,
   deliverOnConsume: null as unknown,
   closeError: null as Error | null,
+  refusedQueue: null as string | null,
 }));
 
-vi.mock('amqplib', () => {
-  class FakeChannel {
-    public listeners: Record<string, (payload: unknown) => void> = {};
+vi.mock('amqplib', async () => {
+  const { EventEmitter } = await import('node:events');
+
+  // oxlint-disable-next-line unicorn/prefer-event-target
+  class FakeChannel extends EventEmitter {
     public deliveries: ((message: unknown) => void)[] = [];
 
-    public assertQueue = vi.fn(async () => ({ queue: 'emails', messageCount: 0, consumerCount: 0 }));
+    public assertQueue = vi.fn(async (queue: string) => {
+      if (state.refusedQueue === queue) {
+        this.fail(new Error('PRECONDITION_FAILED'));
+
+        throw new Error('PRECONDITION_FAILED');
+      }
+
+      return { queue, messageCount: 0, consumerCount: 0 };
+    });
+
     public checkQueue = vi.fn(async () => {
       if (state.checkError) {
         throw state.checkError;
@@ -66,28 +78,19 @@ vi.mock('amqplib', () => {
       return { consumerTag: `tag-${state.channels.indexOf(this)}` };
     });
 
-    public on = vi.fn((event: string, listener: (payload: unknown) => void) => {
-      this.listeners[event] = listener;
-
-      return this;
-    });
-
-    public once = vi.fn((event: string, listener: (payload: unknown) => void) => {
-      this.listeners[event] = listener;
-
-      return this;
-    });
-
-    public removeListener = vi.fn((event: string, listener: (payload: unknown) => void) => {
-      if (this.listeners[event] === listener) {
-        delete this.listeners[event];
-      }
-
-      return this;
-    });
-
     constructor() {
+      super();
       state.channels.push(this);
+    }
+
+    /** Closes the channel the way amqplib does when the broker refuses something on it. */
+    public fail(error: Error): void {
+      this.sendToQueue.mockImplementation(() => {
+        throw new Error('Channel closed');
+      });
+      // throws when nobody listens, as it does there
+      this.emit('error', error);
+      this.emit('close');
     }
 
     /** Hands a message to the consumer registered on this channel. */
@@ -98,19 +101,13 @@ vi.mock('amqplib', () => {
     }
   }
 
-  class FakeConnection {
-    public listeners: Record<string, (payload: unknown) => void> = {};
-
+  // oxlint-disable-next-line unicorn/prefer-event-target
+  class FakeConnection extends EventEmitter {
     public createChannel = vi.fn(async () => new FakeChannel());
     public close = vi.fn(async () => undefined);
 
-    public on = vi.fn((event: string, listener: (payload: unknown) => void) => {
-      this.listeners[event] = listener;
-
-      return this;
-    });
-
     constructor() {
+      super();
       state.connections.push(this);
     }
   }
@@ -169,6 +166,15 @@ function consumedQueues(): string[] {
   return state.channels.flatMap((channel) => channel.consume.mock.calls.map((call: unknown[]) => call[0] as string));
 }
 
+/**
+ * The channel jobs are published on. Queues are declared on channels of their own.
+ *
+ * @returns The channel something was sent on last
+ */
+function publishChannel(): any {
+  return state.channels.findLast((channel) => channel.sendToQueue.mock.calls.length > 0);
+}
+
 describe('RabbitMQStrategy', () => {
   let container: Container;
   let logger: Logger;
@@ -185,6 +191,7 @@ describe('RabbitMQStrategy', () => {
     state.consumeErrorOnce = null;
     state.deliverOnConsume = null;
     state.sendResult = true;
+    state.refusedQueue = null;
 
     container = new Container();
     logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as Logger;
@@ -258,7 +265,7 @@ describe('RabbitMQStrategy', () => {
 
       const before = state.channels.length;
 
-      state.connections[0].listeners.connect(undefined);
+      state.connections[0].emit('connect', undefined);
       await new Promise((resolve) => setTimeout(resolve, 5));
 
       // The old channels belonged to the dead connection. Without starting again
@@ -287,13 +294,14 @@ describe('RabbitMQStrategy', () => {
 
       // The second reconnect must not find an empty ledger just because the
       // first one is still starting consumers.
-      connection.listeners.connect(undefined);
-      connection.listeners.connect(undefined);
+      connection.emit('connect', undefined);
+      connection.emit('connect', undefined);
       await new Promise((resolve) => setTimeout(resolve, 10));
 
-      // one initial start plus one per recovery, for each queue
-      expect(consumedQueues().filter((queue) => queue === 'emails')).toHaveLength(3);
-      expect(consumedQueues().filter((queue) => queue === 'reports')).toHaveLength(3);
+      // the initial start and the last recovery: the first one gives up before
+      // it consumes, or it would take messages only to hand them back
+      expect(consumedQueues().filter((queue) => queue === 'emails')).toHaveLength(2);
+      expect(consumedQueues().filter((queue) => queue === 'reports')).toHaveLength(2);
     });
 
     it('should not bring a stopped consumer back through a recovery', async () => {
@@ -301,11 +309,11 @@ describe('RabbitMQStrategy', () => {
 
       // The recovery is already rebuilding this consumer when it is stopped, so
       // what it builds has to be thrown away rather than installed.
-      state.connections[0].listeners.connect(undefined);
+      state.connections[0].emit('connect', undefined);
       await handle.stop();
       await new Promise((resolve) => setTimeout(resolve, 10));
 
-      state.connections[0].listeners.connect(undefined);
+      state.connections[0].emit('connect', undefined);
       await new Promise((resolve) => setTimeout(resolve, 10));
 
       // the initial start and the racing recovery, and nothing after that
@@ -321,19 +329,19 @@ describe('RabbitMQStrategy', () => {
 
       // The recovery has already read this queue out of the ledger, so the call
       // that is still starting must not fail and must not withdraw it.
-      connection.listeners.connect(undefined);
+      connection.emit('connect', undefined);
 
       await expect(consuming).resolves.toMatchObject({ queue: 'emails' });
       await new Promise((resolve) => setTimeout(resolve, 10));
 
-      // the startup that was in flight, and the recovery that superseded it
-      expect(consumedQueues().filter((queue) => queue === 'emails')).toHaveLength(2);
+      // the recovery that superseded the startup in flight, and nothing twice
+      expect(consumedQueues().filter((queue) => queue === 'emails')).toHaveLength(1);
 
-      connection.listeners.connect(undefined);
+      connection.emit('connect', undefined);
       await new Promise((resolve) => setTimeout(resolve, 10));
 
       // the queue is still known, so every later recovery keeps consuming it
-      expect(consumedQueues().filter((queue) => queue === 'emails')).toHaveLength(3);
+      expect(consumedQueues().filter((queue) => queue === 'emails')).toHaveLength(2);
     });
 
     it('should keep a queue whose startup failed only because a recovery took over', async () => {
@@ -341,20 +349,20 @@ describe('RabbitMQStrategy', () => {
 
       // The startup against the connection that is being replaced fails, which
       // is expected. The recovery owns the queue now, so it has to stay known.
-      state.consumeErrorOnce = new Error('the connection closed under it');
+      connection.createChannel.mockRejectedValueOnce(new Error('the connection closed under it'));
 
       const consuming = strategy.consume({ queue: 'emails', concurrency: 1, dispatch: async () => undefined });
 
-      connection.listeners.connect(undefined);
+      connection.emit('connect', undefined);
 
       await expect(consuming).resolves.toMatchObject({ queue: 'emails' });
       await new Promise((resolve) => setTimeout(resolve, 10));
 
-      connection.listeners.connect(undefined);
+      connection.emit('connect', undefined);
       await new Promise((resolve) => setTimeout(resolve, 10));
 
-      // the failed startup, the recovery that took over, and the one after it
-      expect(consumedQueues().filter((queue) => queue === 'emails')).toHaveLength(3);
+      // the recovery that took over, and the one after it
+      expect(consumedQueues().filter((queue) => queue === 'emails')).toHaveLength(2);
     });
 
     it('should refuse to connect without a url', async () => {
@@ -375,7 +383,7 @@ describe('RabbitMQStrategy', () => {
     });
 
     it('should log connection errors', () => {
-      state.connections[0].listeners.error(new Error('lost'));
+      state.connections[0].emit('error', new Error('lost'));
 
       expect(logger.error).toHaveBeenCalledWith(
         expect.stringContaining('Connection failed'),
@@ -387,12 +395,13 @@ describe('RabbitMQStrategy', () => {
       await strategy.publish(request());
       expect(state.channels[0].assertQueue).toHaveBeenCalledTimes(1);
 
-      state.connections[0].listeners.connect({});
+      state.connections[0].emit('connect', {});
       await strategy.publish(request());
 
-      // a fresh channel, and the queue asserted on it again
-      expect(state.channels).toHaveLength(2);
-      expect(state.channels[1].assertQueue).toHaveBeenCalledTimes(1);
+      // a fresh channel to publish on, and the queue declared again before
+      expect(state.channels).toHaveLength(4);
+      expect(state.channels[2].assertQueue).toHaveBeenCalledTimes(1);
+      expect(publishChannel()).toBe(state.channels[3]);
     });
 
     it('should refuse to work before it is connected', async () => {
@@ -410,7 +419,7 @@ describe('RabbitMQStrategy', () => {
       const ref = await strategy.publish(request({ options: { jobId: 'fixed', priority: 3, key: 'tenant-1' } }));
 
       expect(ref).toEqual({ id: 'fixed', queue: 'emails', job: 'welcome', strategy: 'rabbitmq' });
-      expect(state.channels[0].sendToQueue).toHaveBeenCalledWith(
+      expect(publishChannel().sendToQueue).toHaveBeenCalledWith(
         'emails',
         Buffer.from(JSON.stringify({ id: 1 })),
         expect.objectContaining({
@@ -433,7 +442,7 @@ describe('RabbitMQStrategy', () => {
       await prioritized.publish(request({ options: { priority: 9 } }));
       await prioritized.publish(request({ options: { priority: 50 } }));
 
-      const priorities = state.channels.at(-1).sendToQueue.mock.calls.map((call: any[]) => call[2].priority);
+      const priorities = publishChannel().sendToQueue.mock.calls.map((call: any[]) => call[2].priority);
       expect(priorities).toEqual([9, 1, 0]);
     });
 
@@ -455,6 +464,9 @@ describe('RabbitMQStrategy', () => {
 
       expect(state.channels[0].assertQueue).toHaveBeenCalledTimes(1);
       expect(state.channels[0].assertQueue).toHaveBeenCalledWith('emails', { durable: true });
+      expect(state.channels[0].close).toHaveBeenCalled();
+      // that channel and the one jobs are published on
+      expect(state.channels).toHaveLength(2);
     });
 
     it('should declare queues with the given options', async () => {
@@ -473,7 +485,7 @@ describe('RabbitMQStrategy', () => {
 
       // the publish only settles once the channel says it is ready again
       await new Promise((resolve) => setTimeout(resolve, 5));
-      state.channels[0].listeners.drain(undefined);
+      publishChannel().emit('drain', undefined);
 
       await expect(publishing).resolves.toMatchObject({ queue: 'emails' });
     });
@@ -486,7 +498,7 @@ describe('RabbitMQStrategy', () => {
       await new Promise((resolve) => setTimeout(resolve, 5));
       // Without this the publisher waits for a `drain` that a closed channel
       // never emits, and the caller hangs forever.
-      state.channels[0].listeners.close(undefined);
+      publishChannel().emit('close', undefined);
 
       await expect(publishing).rejects.toMatchObject({ name: 'QueueError', operation: 'publish' });
     });
@@ -497,18 +509,21 @@ describe('RabbitMQStrategy', () => {
       const publishing = strategy.publish(request());
 
       await new Promise((resolve) => setTimeout(resolve, 5));
-      state.channels[0].listeners.drain(undefined);
+
+      const during = publishChannel().listenerCount('error') + publishChannel().listenerCount('close');
+
+      publishChannel().emit('drain', undefined);
       await publishing;
 
       // The publish channel is long lived, so a pair left behind per backpressed
       // publish grows without bound and warns after ten of them.
-      expect(state.channels[0].listeners.error).toBeUndefined();
-      expect(state.channels[0].listeners.close).toBeUndefined();
+      expect(publishChannel().listenerCount('error') + publishChannel().listenerCount('close')).toBe(during - 2);
+      expect(publishChannel().listenerCount('drain')).toBe(0);
     });
 
     it('should wrap a broker failure', async () => {
       await strategy.publish(request());
-      state.channels[0].sendToQueue.mockImplementationOnce(() => {
+      publishChannel().sendToQueue.mockImplementationOnce(() => {
         throw new Error('channel closed');
       });
 
@@ -518,12 +533,66 @@ describe('RabbitMQStrategy', () => {
     it('should log publish channel errors', async () => {
       await strategy.publish(request());
 
-      state.channels[0].listeners.error(new Error('channel gone'));
+      publishChannel().emit('error', new Error('channel gone'));
 
       expect(logger.error).toHaveBeenCalledWith(
         expect.stringContaining('Publish channel failed'),
         expect.objectContaining({ message: 'channel gone' }),
       );
+    });
+
+    it('should keep publishing to the other queues when the broker refuses one', async () => {
+      await strategy.publish(request());
+      state.refusedQueue = 'legacy';
+
+      await expect(strategy.publish(request({ queue: 'legacy' }))).rejects.toMatchObject({
+        name: 'QueueError',
+        operation: 'publish',
+      });
+      await expect(strategy.publish(request())).resolves.toMatchObject({ queue: 'emails' });
+
+      // and to that one, once its declaration was corrected
+      state.refusedQueue = null;
+      await expect(strategy.publish(request({ queue: 'legacy' }))).resolves.toMatchObject({ queue: 'legacy' });
+    });
+
+    it('should open another channel to publish on when the broker closed it', async () => {
+      await strategy.publish(request());
+
+      const closed = publishChannel();
+
+      closed.fail(new Error('NOT_ALLOWED'));
+
+      await expect(strategy.publish(request())).resolves.toMatchObject({ queue: 'emails' });
+      expect(publishChannel()).not.toBe(closed);
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Publish channel failed'), expect.any(Error));
+    });
+
+    it('should share one channel between jobs published at the same time', async () => {
+      await Promise.all(Array.from({ length: 20 }, () => strategy.publish(request())));
+
+      // one to declare the queue on, one to publish on
+      expect(state.channels).toHaveLength(2);
+      expect(publishChannel().sendToQueue).toHaveBeenCalledTimes(20);
+    });
+
+    it('should fail at once while the broker is away, and publish again once it is back', async () => {
+      await strategy.publish(request());
+      state.connections[0].emit('disconnect', new Error('gone'));
+
+      // the recovering connection holds a channel back until then, and so would the request that adds the job
+      state.connections[0].createChannel.mockImplementationOnce(() => new Promise(() => undefined));
+      publishChannel().fail(new Error('gone'));
+
+      await expect(strategy.publish(request())).rejects.toMatchObject({ operation: 'publish' });
+      await expect(strategy.ping()).rejects.toThrow('not connected');
+      expect(state.connections[0].createChannel).toHaveBeenCalledTimes(2);
+
+      state.connections[0].createChannel.mockReset();
+      state.connections[0].createChannel.mockImplementation(async () => new (state.channels[0].constructor as any)());
+      state.connections[0].emit('connect', {});
+
+      await expect(strategy.publish(request())).resolves.toMatchObject({ queue: 'emails' });
     });
   });
 
@@ -655,12 +724,138 @@ describe('RabbitMQStrategy', () => {
       expect(unhandled).not.toHaveBeenCalled();
     });
 
-    it('should report a consumer cancelled by the broker', async () => {
-      await strategy.consume({ queue: 'emails', concurrency: 1, dispatch: async () => undefined });
+    describe('when a consumer loses its channel or its queue', () => {
+      beforeEach(() => {
+        vi.useFakeTimers();
+      });
 
-      state.channels[0].deliver(null);
+      afterEach(() => {
+        vi.useRealTimers();
+      });
 
-      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('cancelled by the broker'));
+      it('should consume the queue again, and wait longer after every failure', async () => {
+        const dispatch = vi.fn().mockResolvedValue(undefined);
+
+        await strategy.consume({ queue: 'emails', concurrency: 3, dispatch });
+        state.connections[0].createChannel.mockRejectedValueOnce(new Error('no channels left'));
+        state.channels[0].fail(new Error('PRECONDITION_FAILED - delivery acknowledgement timed out'));
+
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.stringContaining('Channel consuming "emails" failed'),
+          expect.any(Error),
+        );
+
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Failed to consume "emails" again'), expect.any(Error));
+        expect(state.channels).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(state.channels).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(state.channels).toHaveLength(2);
+        expect(state.channels[1].prefetch).toHaveBeenCalledWith(3);
+
+        state.channels[1].deliver(delivery());
+        await vi.advanceTimersByTimeAsync(1);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        expect(state.channels[1].ack).toHaveBeenCalled();
+      });
+
+      it('should consume the queue again when it closed before consume() resolved', async () => {
+        const connection = state.connections[0];
+        const open = connection.createChannel.getMockImplementation()!;
+
+        connection.createChannel.mockImplementationOnce(async () => {
+          const channel: any = await open();
+
+          channel.consume.mockImplementationOnce(async () => {
+            channel.fail(new Error('gone'));
+
+            return { consumerTag: 'tag-0' };
+          });
+
+          return channel;
+        });
+
+        await strategy.consume({ queue: 'emails', concurrency: 1, dispatch: async () => undefined });
+        await vi.advanceTimersByTimeAsync(1000);
+
+        expect(consumedQueues()).toHaveLength(2);
+      });
+
+      it('should declare and consume a queue again when the broker cancelled its consumer', async () => {
+        let release!: () => void;
+
+        await strategy.publish(request());
+        await strategy.consume({
+          queue: 'emails',
+          concurrency: 1,
+          dispatch: () => new Promise<void>((resolve) => (release = resolve)),
+        });
+
+        const cancelled = state.channels.at(-1);
+
+        cancelled.deliver(delivery());
+        cancelled.deliver(null);
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('cancelled by the broker'));
+
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(consumedQueues()).toHaveLength(2);
+
+        // the job still running is settled on the channel it came from
+        expect(cancelled.close).not.toHaveBeenCalled();
+        release();
+        await vi.advanceTimersByTimeAsync(20);
+        expect(cancelled.ack).toHaveBeenCalledTimes(1);
+        expect(cancelled.close).toHaveBeenCalledTimes(1);
+
+        // the queue may have been deleted, so publishing declares it again
+        const opened = state.channels.length;
+
+        await strategy.publish(request());
+        expect(state.channels.slice(opened).flatMap((channel) => channel.assertQueue.mock.calls)).toHaveLength(1);
+      });
+
+      it('should leave a queue alone that was stopped meanwhile', async () => {
+        const handle = await strategy.consume({ queue: 'emails', concurrency: 1, dispatch: async () => undefined });
+
+        state.channels[0].fail(new Error('gone'));
+        await handle.stop();
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(state.channels).toHaveLength(1);
+      });
+
+      it('should leave it to the recovery when the whole connection went down', async () => {
+        await strategy.consume({ queue: 'emails', concurrency: 1, dispatch: async () => undefined });
+
+        state.channels[0].emit('close');
+        state.connections[0].emit('disconnect', new Error('gone'));
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('waiting for the broker'), expect.any(Error));
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(state.channels).toHaveLength(1);
+
+        state.connections[0].emit('connect', {});
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(consumedQueues()).toHaveLength(2);
+        expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Connected again'));
+      });
+
+      it.each([
+        ['without recovery', 'close'],
+        ['once the recovery gave up', 'reconnect-failed'],
+      ])('should say that nothing is consumed any more %s', async (_name, event) => {
+        await strategy.consume({ queue: 'emails', concurrency: 1, dispatch: async () => undefined });
+
+        state.channels[0].emit('close');
+        state.connections[0].emit(event, new Error('gone'));
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(state.channels).toHaveLength(1);
+        expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Connection lost'), expect.any(Error));
+        await expect(strategy.publish(request())).rejects.toThrow('not connected');
+      });
     });
 
     it('should wrap a failure while starting the consumer', async () => {
@@ -731,7 +926,7 @@ describe('RabbitMQStrategy', () => {
     it('should inspect a queue on a channel of its own', async () => {
       await strategy.publish(request());
 
-      const publishChannel = state.channels[0];
+      const shared = publishChannel();
 
       state.checkError = new Error('no such queue');
       await expect(strategy.stats('nothing')).rejects.toMatchObject({ operation: 'stats' });
@@ -740,7 +935,31 @@ describe('RabbitMQStrategy', () => {
       // RabbitMQ closes the channel that asked about a missing queue, so asking
       // on the shared publish channel would break the next publish.
       await expect(strategy.publish(request())).resolves.toMatchObject({ queue: 'emails' });
-      expect(publishChannel.close).not.toHaveBeenCalled();
+      expect(shared.close).not.toHaveBeenCalled();
+      expect(publishChannel()).toBe(shared);
+    });
+
+    it('should survive the channel error of asking about a queue that does not exist', async () => {
+      const connection = state.connections[0];
+      const open = connection.createChannel.getMockImplementation()!;
+
+      connection.createChannel.mockImplementationOnce(async () => {
+        const channel: any = await open();
+
+        // throws here when nobody listens, and amqplib closes the connection then
+        channel.checkQueue.mockImplementation(async () => {
+          channel.fail(new Error('NOT_FOUND'));
+
+          throw new Error('NOT_FOUND');
+        });
+
+        return channel;
+      });
+
+      const failure = await strategy.stats('nothing').catch((error: Error) => error);
+
+      expect(failure).toMatchObject({ operation: 'stats', cause: { message: 'NOT_FOUND' } });
+      expect(state.channels[0].listenerCount('error')).toBe(1);
     });
 
     it('should stop consumers and close the connection', async () => {
@@ -749,8 +968,8 @@ describe('RabbitMQStrategy', () => {
 
       await strategy.close();
 
-      expect(state.channels[1].cancel).toHaveBeenCalled();
-      expect(state.channels[0].close).toHaveBeenCalled();
+      expect(state.channels[2].cancel).toHaveBeenCalled();
+      expect(publishChannel().close).toHaveBeenCalled();
       expect(state.connections[0].close).toHaveBeenCalled();
     });
 
