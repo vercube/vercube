@@ -167,6 +167,37 @@ describe('Router matching', () => {
     expect(fromTrie.map((route) => route?.params)).toEqual(compiled.map((route) => route?.params));
   });
 
+  it('should match a path whose only syntax is an expression, a group or an escape', () => {
+    router.addRoute({ method: 'GET', path: String.raw`/t/(\d+)`, handler: handlerFor('expression') });
+    router.addRoute({ method: 'GET', path: String.raw`/v(\d+)/ping`, handler: handlerFor('version') });
+    router.addRoute({ method: 'GET', path: '/list{/all}?', handler: handlerFor('group') });
+    router.addRoute({ method: 'GET', path: String.raw`/call/\(x\)`, handler: handlerFor('escaped') });
+
+    const cases: Array<[string, string | undefined, Record<string, string> | undefined]> = [
+      ['/t/7', 'expression', { 0: '7' }],
+      ['/t/seven', undefined, undefined],
+      [String.raw`/t/(\d+)`, undefined, undefined],
+      ['/v2/ping', 'version', { 0: '2' }],
+      ['/list', 'group', undefined],
+      ['/list/all', 'group', undefined],
+      ['/list{/all}?', undefined, undefined],
+      ['/call/(x)', 'escaped', undefined],
+    ];
+
+    for (const refuses of [false, true]) {
+      compilationFails = refuses;
+      // a new route makes the router compile again, or fall back to the trie
+      router.addRoute({ method: 'GET', path: `/again/${refuses}`, handler: handlerFor('again') });
+
+      for (const [path, name, params] of cases) {
+        const matched = router.match('GET', path);
+
+        expect(matched?.data.propertyName, path).toBe(name);
+        expect(matched?.params, path).toEqual(params);
+      }
+    }
+  });
+
   describe('with static and parameterised routes on the same prefix', () => {
     beforeEach(() => {
       router.addRoute({ method: 'GET', path: '/users/profile', handler: handlerFor('profile') });

@@ -372,21 +372,24 @@ export class Router {
 }
 
 /**
- * Tells whether a route path contains no parameter or wildcard segments.
+ * Tells whether a route path is plain text: no parameter (`:id`), wildcard
+ * (`*`), expression (`(\d+)`), group (`{/page}?`) or escaped character. In
+ * all of those the text of the path is not the text of a request.
  *
  * @param {string} path - The registered route path.
  * @returns {boolean} True when the path can be matched by exact comparison.
  */
 function isStaticPath(path: string): boolean {
-  return !path.includes(':') && !path.includes('*');
+  return !/[:*({\\]/.test(path);
 }
 
 /**
  * Throws when a handler reads a `@Param` the route path does not declare, so a
  * typo fails at boot instead of resolving to `undefined` on every request.
  *
- * Named parameters are `:name` and `**:name`. An unnamed `*` is exposed as
- * `0`, `1`, ... and an unnamed `**` additionally as `_`.
+ * Named parameters are `:name` and `**:name`. An unnamed `*` or expression
+ * such as `(\d+)` is exposed as `0`, `1`, ... and an unnamed `**` additionally
+ * as `_`.
  *
  * @param {RouterTypes.Route} route - The route being registered
  * @returns {void}
@@ -399,13 +402,16 @@ function assertParamsInPath(route: RouterTypes.Route): void {
     return;
   }
 
-  const names = new Set([...route.path.matchAll(/:(\w+)/g)].map((match) => match[1]));
-  const unnamedWildcard = /\*(?!\*?:)/.test(route.path);
+  // an escaped character is text, not syntax
+  const path = route.path.replaceAll(/\\./g, '');
+  const names = new Set([...path.matchAll(/:(\w+)/g)].map((match) => match[1]));
+  // a wildcard without a name, or an expression that does not belong to one
+  const unnamed = /\*(?!\*?:)|(?<!:\w+)\(/.test(path);
 
   for (const arg of args) {
     const name = arg.type === 'param' ? arg.data?.name : undefined;
 
-    if (name === undefined || names.has(name) || (unnamedWildcard && /^(\d+|_)$/.test(name))) {
+    if (name === undefined || names.has(name) || (unnamed && /^(\d+|_)$/.test(name))) {
       continue;
     }
 

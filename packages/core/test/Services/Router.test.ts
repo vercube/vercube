@@ -91,6 +91,14 @@ describe('Router', () => {
       expect(() => router.addRoute(route('/a/*/b/*', '0', '1'))).not.toThrow();
       expect(() => router.addRoute(route('/all/**', '_'))).not.toThrow();
       expect(() => router.addRoute(route('/named/**:rest', '_'))).toThrow(/not a parameter/);
+      // an expression without a name counts like an unnamed wildcard, one that belongs to a name does not
+      expect(() => router.addRoute(route(String.raw`/t/(\d+)`, '0'))).not.toThrow();
+      expect(() => router.addRoute(route(String.raw`/range/(\d+)-(\d+)`, '0', '1'))).not.toThrow();
+      expect(() => router.addRoute(route(String.raw`/z/(\d+)/:id`, '0', 'id'))).not.toThrow();
+      expect(() => router.addRoute(route(String.raw`/n/:id(\d+)`, '0'))).toThrow(/not a parameter/);
+      // an escaped character is part of the text
+      expect(() => router.addRoute(route(String.raw`/time/\:id`, 'id'))).toThrow(/not a parameter/);
+      expect(() => router.addRoute(route(String.raw`/call/\(x\)`, '0'))).toThrow(/not a parameter/);
     });
 
     it('should throw error when router is not initialized', () => {
