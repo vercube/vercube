@@ -78,6 +78,10 @@ class ReadMiddleware extends BaseMiddleware {
     copy.headers.set('x-copy', '1');
     copies.push(copy);
     bodies.push(await response.text(), (await response.arrayBuffer()).byteLength, (await response.blob()).size);
+    bodies.push((await response.bytes()).byteLength);
+    // there is nothing to parse yet, which is not the same as not being a response
+    bodies.push(await response.json().catch((error: Error) => error.name));
+    bodies.push(await response.formData().catch(() => 'refused'));
   }
 }
 
@@ -289,6 +293,6 @@ describe('the intermediate response of a request', () => {
     expect(response.headers.has('x-copy')).toBe(false);
     expect(copies[0].status).toBe(201);
     expect(copies[0].headers.get('content-type')).toBe('application/json');
-    expect(bodies).toEqual(['', 0, 0]);
+    expect(bodies).toEqual(['', 0, 0, 0, 'SyntaxError', 'refused']);
   });
 });
