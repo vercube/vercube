@@ -4,6 +4,7 @@ import { MemoryStorage } from '@vercube/storage/drivers/MemoryStorage';
 import { RateLimitErrors } from '../Errors/Catalog';
 import { RateLimitPlugin } from '../Plugins/RateLimitPlugin';
 import { RateLimitManager } from '../Services/RateLimitManager';
+import { addressKey } from '../Utils/Client';
 import type { RateLimitTypes } from '../Types/RateLimitTypes';
 import type { TestingTypes } from '@vercube/testing';
 
@@ -96,7 +97,7 @@ export function withRateLimit(options: WithRateLimitOptions = {}): RateLimitExte
       // test configured is known and wins; the fallback only gives address-less
       // test requests someone to count against
       const limits = app.container.get(RateLimitManager);
-      const key: RateLimitTypes.Options['key'] = config.key ?? limits.defaults.key ?? (({ ip }) => ip ?? client);
+      const key: RateLimitTypes.Options['key'] = config.key ?? limits.defaults.key ?? (({ ip }) => addressKey(ip) ?? client);
 
       limits.configure(registered ? { ...config, key } : { key });
     },

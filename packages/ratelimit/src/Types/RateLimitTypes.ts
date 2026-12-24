@@ -40,13 +40,14 @@ export namespace RateLimitTypes {
     /**
      * Who a request counts against. Returning null or undefined leaves the
      * request unlimited.
-     * @default the client address
+     * @default the client address, an IPv6 address as its /64
      */
     key?: (ctx: KeyContext) => MaybePromise<string | null | undefined>;
 
     /**
-     * Storage mount the counters live in. A memory storage is mounted under the
-     * name, with a warning, when nothing is.
+     * Storage mount the counters live in. When `default` is not mounted, a
+     * memory storage is, with a warning. Any other name that is not mounted
+     * counts as a failing storage, see `onStorageError`.
      * @default 'default'
      */
     storage?: string;

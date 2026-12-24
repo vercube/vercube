@@ -4,6 +4,7 @@ import { StorageManager } from '@vercube/storage';
 import { MemoryStorage } from '@vercube/storage/drivers/MemoryStorage';
 import { KEY_PREFIX, STORAGE_WARNING_INTERVAL } from '../Common/Constants';
 import { RateLimitErrors } from '../Errors/Catalog';
+import { addressKey } from '../Utils/Client';
 import { parseDuration } from '../Utils/Duration';
 import type { RateLimitTypes } from '../Types/RateLimitTypes';
 import type { RouteInfo } from '@vercube/core';
@@ -137,7 +138,10 @@ export class RateLimitManager {
       ]);
       const previous = Number(stored ?? 0);
       const elapsed = (now - index * windowMs) / windowMs;
-      const estimate = (Number.isFinite(previous) ? previous : 0) * (1 - elapsed) + count;
+      // a part of a request is none: without rounding down, the last request of
+      // the limit would only fit once the previous window weighs nothing, which
+      // is when the current one is over
+      const estimate = Math.floor((Number.isFinite(previous) ? previous : 0) * (1 - elapsed)) + count;
 
       if (estimate > limit) {
         // a rejected request gives its count back, so a client retrying over
@@ -155,7 +159,7 @@ export class RateLimitManager {
         };
       }
 
-      return { allowed: true, limit, remaining: Math.max(0, Math.floor(limit - estimate)), resetAt };
+      return { allowed: true, limit, remaining: Math.max(0, limit - estimate), resetAt };
     }
 
     const count = await storage.increment({ storage: options.storage, key, ttl: Math.ceil(windowMs / 1000) });
@@ -182,14 +186,16 @@ export class RateLimitManager {
     const manager = this.storageManager();
 
     // keys are `ratelimit:<name>:<client>:<window>`, both parts encoded, so
-    // splitting on `:` gives the segments back
+    // splitting on `:` gives the segments back. An IPv6 address counts as its
+    // /64, so one passed here means that counter
+    const clients = client === undefined ? [] : [client, addressKey(client) ?? client].map((entry) => encode(entry));
     const matches = (key: string): boolean => {
       const [prefix, keyName, keyClient] = key.split(':');
 
       return (
         prefix === KEY_PREFIX &&
-        (name === undefined || keyName === encodeURIComponent(name)) &&
-        (client === undefined || keyClient === encodeURIComponent(client))
+        (name === undefined || keyName === encode(name)) &&
+        (client === undefined || clients.includes(keyClient))
       );
     };
 
@@ -332,7 +338,18 @@ export class RateLimitManager {
  * @returns {string} The key
  */
 export function counterKey(name: string, client: string, index: number): string {
-  return `${KEY_PREFIX}:${encodeURIComponent(name)}:${encodeURIComponent(client)}:${index}`;
+  return `${KEY_PREFIX}:${encode(name)}:${encode(client)}:${index}`;
+}
+
+/**
+ * Encodes one part of a counter key. Half a surrogate pair, which a client can
+ * put in a JSON body, would make `encodeURIComponent()` throw.
+ *
+ * @param {string} part - Counter name or client key
+ * @returns {string} The part, safe between colons
+ */
+function encode(part: string): string {
+  return encodeURIComponent(part.toWellFormed());
 }
 
 /**
@@ -417,12 +434,14 @@ export function slidingRetryAt(
   current: number,
   now: number,
 ): number {
-  // previous * (1 - elapsed) + current + 1 <= limit, solved for elapsed
-  if (current <= limit - 1 && previous > 0) {
-    return Math.max(now, start + windowMs * (1 - (limit - 1 - current) / previous));
+  // floor(previous * (1 - elapsed)) + current + 1 <= limit holds once
+  // previous * (1 - elapsed) is below limit - current: a millisecond after the
+  // moment they are equal
+  if (current < limit && previous > 0) {
+    return Math.max(now, Math.floor(start + windowMs * (1 - (limit - current) / previous)) + 1);
   }
 
   // the current window alone is full: in the next one it becomes the
   // previous window and weighs less as that window goes by
-  return start + windowMs + windowMs * Math.max(0, 1 - (limit - 1) / Math.max(current, 1));
+  return start + windowMs + Math.floor(windowMs * Math.max(0, 1 - limit / Math.max(current, 1))) + 1;
 }

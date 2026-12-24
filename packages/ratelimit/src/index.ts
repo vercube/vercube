@@ -15,6 +15,7 @@ export * from './Errors/Catalog';
 export * from './Errors/RateLimitError';
 
 // Utils
+export { addressKey } from './Utils/Client';
 export { parseDuration } from './Utils/Duration';
 
 // Types
