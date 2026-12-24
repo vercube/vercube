@@ -655,7 +655,7 @@ onUnmounted(() => {
             type="text"
             spellcheck="false"
             autocomplete="off"
-            :placeholder="hintOf(param.schema) || 'value'"
+            :placeholder="hintOf(param.schema) || (param.required ? 'value' : 'optional')"
           />
         </label>
       </div>

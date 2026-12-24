@@ -169,6 +169,18 @@ describe('validateDraft', () => {
     expect(validateDraft(draft({ params: {} }), model).params).toEqual([{ path: 'id', message: 'is required' }]);
   });
 
+  it('lets an optional path value be left empty', () => {
+    const optional = describeForm(route('GET', '/orders/:id?', [{ type: 'param', name: 'id', schema: { type: 'integer' } }]));
+
+    expect(optional.params).toEqual([{ name: 'id', rest: false, optional: true, required: false, schema: { type: 'integer' } }]);
+    expect(validateDraft(createDraft(optional), optional).params).toEqual([]);
+    expect(validateDraft({ ...createDraft(optional), params: { id: 'abc' } }, optional).params).toHaveLength(1);
+    expect(buildRequest({ path: '/orders/:id?' }, createDraft(optional))).toMatchObject({
+      request: { target: '/orders' },
+      missing: [],
+    });
+  });
+
   it('checks the query as one object, reading text as the declared types', () => {
     expect(validateDraft(draft({ query: [] }), model).query).toEqual([{ path: 'notify', message: 'is required' }]);
     expect(

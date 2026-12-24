@@ -52,6 +52,30 @@ describe('sanitiseDraft', () => {
     expect(stored.body).toBe(draft.body);
   });
 
+  it.each([
+    'X-Auth-Key',
+    'x-access-key',
+    'X-Signing-Key',
+    'Ocp-Apim-Subscription-Key',
+    'x-functions-key',
+    'api_key',
+    'X-Auth',
+    'x-auth-user',
+    'Proxy-Authorization',
+    ' Cookie ',
+    'x-csrf-token',
+  ])('removes the value of the header "%s", whether credentials are kept or not', (name) => {
+    for (const keepCredentials of [false, true]) {
+      const stored = sanitiseDraft({ ...draft, headers: [{ name, value: 'S3CRET' }] }, { keepCredentials });
+
+      expect(stored.headers).toEqual([{ name, value: '' }]);
+    }
+  });
+
+  it.each(['X-Author', 'accept-language', 'x-tenant', 'if-none-match'])('keeps the value of the header "%s"', (name) => {
+    expect(sanitiseDraft({ ...draft, headers: [{ name, value: 'v' }] }).headers).toEqual([{ name, value: 'v' }]);
+  });
+
   it('copies, so later edits do not change what was stored', () => {
     const stored = sanitiseDraft(draft);
 
@@ -348,6 +372,60 @@ describe('PlaygroundHistory', () => {
 
     storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify([null, 4, { id: 'a' }, { id: 'b', route: 'POST /orders', draft: null }]));
     expect(new PlaygroundHistory(storage).recent('POST /orders')).toEqual([]);
+  });
+
+  it('removes header values an earlier version stored, as soon as it opens', () => {
+    const storage = new MemoryStorage();
+    const entry = {
+      id: 'a',
+      at: 1,
+      route: 'POST /orders',
+      method: 'POST',
+      target: '/orders',
+      draft: { ...draft, headers: [{ name: 'X-Auth-Key', value: 'S3CRET' }] },
+    };
+
+    storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify([entry]));
+
+    expect(new PlaygroundHistory(storage).recent('POST /orders')[0].draft.headers).toEqual([{ name: 'X-Auth-Key', value: '' }]);
+    expect(storage.getItem(HISTORY_STORAGE_KEY)).not.toContain('S3CRET');
+  });
+
+  it('keeps what another tab stored in the meantime', () => {
+    const storage = new MemoryStorage();
+    const first = new PlaygroundHistory(storage);
+    const second = new PlaygroundHistory(storage);
+
+    const saved = first.save('POST /orders', 'Create', draft, '/orders');
+
+    send(second, 'POST /orders', 1);
+    expect(second.saved('POST /orders').map((entry) => entry.id)).toEqual([saved.id]);
+
+    const reloaded = new PlaygroundHistory(storage);
+
+    expect(reloaded.saved('POST /orders')).toHaveLength(1);
+    expect(reloaded.recent('POST /orders')).toHaveLength(1);
+
+    // and what one tab removed does not come back with the next change of the other
+    first.remove(saved.id);
+    second.clear('POST /orders');
+    expect(new PlaygroundHistory(storage).saved('POST /orders')).toEqual([]);
+    expect(storage.getItem(HISTORY_STORAGE_KEY)).toBe('[]');
+  });
+
+  it('keeps entries storage refused next to those of another tab', () => {
+    const storage = new MemoryStorage();
+    const first = new PlaygroundHistory(storage);
+    const second = new PlaygroundHistory(storage);
+
+    storage.fail = true;
+    send(first, 'POST /orders', 1);
+    storage.fail = false;
+    send(second, 'POST /orders', 2);
+    send(first, 'POST /orders', 3);
+
+    expect(first.recent('POST /orders').map((entry) => entry.at)).toEqual([3, 2, 1]);
+    expect(new PlaygroundHistory(storage).recent('POST /orders')).toHaveLength(3);
   });
 
   it('keeps working in memory when storage throws', () => {

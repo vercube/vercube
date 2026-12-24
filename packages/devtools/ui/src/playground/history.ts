@@ -66,11 +66,11 @@ export const MAX_ENTRY = 16 * 1024;
  */
 export const MAX_TOTAL = 256 * 1024;
 
-/** Header names whose values are never stored. */
-const CREDENTIAL = /^(?:proxy-)?authorization$|^cookie$|token|secret|passw(?:or)?d|credential|api-?key|session/i;
-
 /** Query and form names whose values are stored only when the user asked for credentials to be kept. */
 const CREDENTIAL_VALUE = /token|key|secret|passw(?:or)?d|authorization/i;
+
+/** Header names whose values are never stored, next to those above. `X-Author` is not one of them. */
+const CREDENTIAL_HEADER = /cookie|credential|session|auth(?!or(?!i))/i;
 
 /** Written in place of a credential in a stored target. */
 const REDACTED = 'redacted';
@@ -86,6 +86,19 @@ const BODY_MODES: ReadonlySet<string> = new Set(['none', 'json', 'text', 'form']
  */
 export function looksLikeCredential(name: string): boolean {
   return CREDENTIAL_VALUE.test(name);
+}
+
+/**
+ * Copies request headers, emptying the values of credentials.
+ *
+ * @param headers - The headers
+ * @returns The copy
+ */
+function storedHeaders(headers: Pair[]): Pair[] {
+  return headers.map(({ name, value }) => ({
+    name,
+    value: CREDENTIAL_HEADER.test(name) || looksLikeCredential(name) ? '' : value,
+  }));
 }
 
 /**
@@ -147,7 +160,7 @@ export function sanitiseDraft(draft: Draft, options: StoreOptions = {}): Draft {
     method: draft.method,
     params: { ...draft.params },
     query: storedPairs(draft.query, keep),
-    headers: draft.headers.map((pair) => ({ name: pair.name, value: CREDENTIAL.test(pair.name.trim()) ? '' : pair.value })),
+    headers: storedHeaders(draft.headers),
     bodyMode: draft.bodyMode,
     body: draft.body.length > MAX_BODY ? '' : draft.body,
     form: storedPairs(draft.form, keep),
@@ -281,6 +294,12 @@ export class PlaygroundHistory {
   /** Where the entries are kept, or null to keep them in memory only. */
   private readonly fStorage: StorageLike | null;
 
+  /** What storage held when this last read or wrote it. */
+  private fRaw: string | null = null;
+
+  /** Whether storage refused the last write, so some entries exist only here. */
+  private fRefused: boolean = false;
+
   /** Counter that keeps ids unique within one millisecond. */
   private fSequence: number = 0;
 
@@ -289,7 +308,20 @@ export class PlaygroundHistory {
    */
   constructor(storage: StorageLike | null) {
     this.fStorage = storage;
-    this.fEntries = this.read();
+    this.fRaw = this.load();
+    this.fEntries = this.parse(this.fRaw);
+
+    // An earlier version kept the values of headers such as `X-Auth-Key`.
+    // Written back at once, so they do not stay behind in storage.
+    const cleaned = this.fEntries.map((entry) => ({
+      ...entry,
+      draft: { ...entry.draft, headers: storedHeaders(entry.draft.headers) },
+    }));
+
+    if (JSON.stringify(cleaned) !== JSON.stringify(this.fEntries)) {
+      this.fEntries = cleaned;
+      this.write();
+    }
   }
 
   /**
@@ -328,6 +360,7 @@ export class PlaygroundHistory {
       name: undefined,
     };
 
+    this.sync();
     this.fEntries = this.fit(this.trim([stored, ...this.fEntries], entry.route));
     this.write();
 
@@ -357,6 +390,7 @@ export class PlaygroundHistory {
       name: name.trim() || shown,
     };
 
+    this.sync();
     this.fEntries = this.fit([stored, ...this.fEntries]);
     this.write();
 
@@ -380,6 +414,7 @@ export class PlaygroundHistory {
    * @param id - Id of the entry
    */
   public remove(id: string): void {
+    this.sync();
     this.fEntries = this.fEntries.filter((entry) => entry.id !== id);
     this.write();
   }
@@ -390,6 +425,7 @@ export class PlaygroundHistory {
    * @param route - Route key
    */
   public clear(route: string): void {
+    this.sync();
     this.fEntries = this.fEntries.filter((entry) => entry.route !== route || entry.name !== undefined);
     this.write();
   }
@@ -460,13 +496,47 @@ export class PlaygroundHistory {
   }
 
   /**
-   * Reads the stored entries, discarding anything that is not one.
+   * Takes over what another tab wrote since storage was last read. Every
+   * change starts here: a write replaces the whole history, so without this
+   * the tab that writes last would undo the others, saved requests included.
+   */
+  private sync(): void {
+    const raw = this.load();
+
+    if (raw === this.fRaw) {
+      return;
+    }
+
+    const stored = this.parse(raw);
+    const ids = new Set(stored.map((entry) => entry.id));
+    const own = this.fRefused ? this.fEntries.filter((entry) => !ids.has(entry.id)) : [];
+
+    this.fRaw = raw;
+    this.fEntries = [...own, ...stored].toSorted((a, b) => b.at - a.at);
+  }
+
+  /**
+   * Reads what storage holds.
    *
+   * @returns The text, or what was read last when storage does not answer
+   */
+  private load(): string | null {
+    try {
+      return this.fStorage?.getItem(HISTORY_STORAGE_KEY) ?? null;
+    } catch {
+      return this.fRaw;
+    }
+  }
+
+  /**
+   * Reads entries out of stored text, discarding anything that is not one.
+   *
+   * @param raw - What storage held
    * @returns The entries, newest first
    */
-  private read(): HistoryEntry[] {
+  private parse(raw: string | null): HistoryEntry[] {
     try {
-      const stored = JSON.parse(this.fStorage?.getItem(HISTORY_STORAGE_KEY) ?? '[]') as unknown;
+      const stored = JSON.parse(raw ?? '[]') as unknown;
 
       return Array.isArray(stored)
         ? this.fit((stored as unknown[]).map((entry) => parseEntry(entry)).filter((entry) => entry !== null))
@@ -480,10 +550,15 @@ export class PlaygroundHistory {
    * Writes the entries back. A full or blocked storage keeps them in memory.
    */
   private write(): void {
+    const raw = JSON.stringify(this.fEntries);
+
     try {
-      this.fStorage?.setItem(HISTORY_STORAGE_KEY, JSON.stringify(this.fEntries));
+      this.fStorage?.setItem(HISTORY_STORAGE_KEY, raw);
+      this.fRaw = this.fStorage === null ? null : raw;
+      this.fRefused = false;
     } catch {
-      // Nothing to do: the history still works for this session.
+      // The history still works for this session.
+      this.fRefused = true;
     }
   }
 }

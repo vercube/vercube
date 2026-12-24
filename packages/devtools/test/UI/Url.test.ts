@@ -1,5 +1,26 @@
+import { Controller, Get, Param } from '@vercube/core';
+import { createTestApp } from '@vercube/testing';
 import { describe, expect, it } from 'vitest';
 import { buildPath, buildQuery, buildTarget, pathParams, resolveTarget } from '../../ui/src/playground/url';
+
+/**
+ * Builds a controller that answers the path value of one route.
+ *
+ * @param template - Route template
+ * @param name - Name of its placeholder
+ * @returns The controller
+ */
+function echo(template: string, name: string): new () => object {
+  @Controller('/')
+  class Echo {
+    @Get(template)
+    public value(@Param(name) value?: string): Record<string, string | undefined> {
+      return { value };
+    }
+  }
+
+  return Echo;
+}
 
 describe('pathParams', () => {
   it('finds nothing in a static template', () => {
@@ -25,6 +46,22 @@ describe('pathParams', () => {
     expect(pathParams('/assets/*/raw')).toEqual([{ name: '*', rest: false }]);
     expect(pathParams('/assets/**')).toEqual([{ name: '**', rest: true }]);
     expect(pathParams('/assets/**:path')).toEqual([{ name: 'path', rest: true }]);
+  });
+
+  it('reads the expression and the modifier of a placeholder', () => {
+    expect(pathParams(String.raw`/orders/:id(\d+)`)).toEqual([{ name: 'id', rest: false }]);
+    expect(pathParams('/orders/:id(a|(?:b|c))/lines')).toEqual([{ name: 'id', rest: false }]);
+    expect(pathParams('/orders/:id?')).toEqual([{ name: 'id', rest: false, optional: true }]);
+    expect(pathParams('/files/:path+')).toEqual([{ name: 'path', rest: true }]);
+    expect(pathParams('/files/:path*')).toEqual([{ name: 'path', rest: true, optional: true }]);
+  });
+
+  it('names an expression without a name after its position, and skips escaped characters', () => {
+    expect(pathParams(String.raw`/orders/(\d+)/(a|b)`)).toEqual([
+      { name: '0', rest: false },
+      { name: '1', rest: false },
+    ]);
+    expect(pathParams(String.raw`/v1/orders\:batch`)).toEqual([]);
   });
 });
 
@@ -58,6 +95,63 @@ describe('buildPath', () => {
 
   it('answers the root for an empty template', () => {
     expect(buildPath('', {}).path).toBe('/');
+  });
+
+  it('leaves the expression and the modifier out of the path', () => {
+    expect(buildPath(String.raw`/orders/:id(\d+)`, { id: '7' })).toEqual({ path: '/orders/7', missing: [] });
+    expect(buildPath('/orders/:id?', { id: '7' })).toEqual({ path: '/orders/7', missing: [] });
+    expect(buildPath('/files/:path+', { path: 'a b/c' })).toEqual({ path: '/files/a%20b/c', missing: [] });
+    expect(buildPath(String.raw`/v1/orders\:batch`, {})).toEqual({ path: '/v1/orders:batch', missing: [] });
+  });
+
+  it('leaves an optional placeholder out, with its segment when it is all of it', () => {
+    expect(buildPath('/orders/:id?', {})).toEqual({ path: '/orders', missing: [] });
+    expect(buildPath('/orders/:id?/edit', { id: '' })).toEqual({ path: '/orders/edit', missing: [] });
+    expect(buildPath('/files/:path*', {})).toEqual({ path: '/files', missing: [] });
+    expect(buildPath('/report:ext?', {})).toEqual({ path: '/report', missing: [] });
+    expect(buildPath('/:lang?', {})).toEqual({ path: '/', missing: [] });
+  });
+
+  it('shows a missing placeholder in a form a URL can hold', () => {
+    for (const template of [String.raw`/orders/:id(\d+)`, '/files/:path+', String.raw`/orders/(\d+)`]) {
+      const { path, missing } = buildPath(template, {});
+
+      expect(missing).toHaveLength(1);
+      expect(resolveTarget(path, 'http://localhost:3000').ok).toBe(true);
+    }
+  });
+
+  it('builds the paths the router reads the same values from', async () => {
+    const cases: [template: string, name: string, ...values: Record<string, string>[]][] = [
+      [String.raw`/n/:id(\d+)`, 'id', { id: '7' }],
+      ['/o/:id?', 'id', { id: 'a b/c' }, {}],
+      ['/p/:rest+', 'rest', { rest: 'a/b c' }],
+      ['/q/:rest*', 'rest', { rest: 'a/b' }, {}],
+      ['/r/:id?/edit', 'id', { id: '7' }, {}],
+      ['/s/report:ext?', 'ext', { ext: '.pdf' }, {}],
+      [String.raw`/t/(\d+)/:id`, 'id', { '0': '8', id: '7' }],
+      [String.raw`/u\:batch/:id`, 'id', { id: '7' }],
+    ];
+
+    const { app } = await createTestApp({
+      setup: (instance) => {
+        for (const [template, name] of cases) {
+          instance.container.bind(echo(template, name));
+        }
+      },
+    });
+
+    for (const [template, name, ...values] of cases) {
+      for (const entered of values) {
+        const target = resolveTarget(buildPath(template, entered).path, 'http://localhost:3000');
+
+        expect(target.ok, template).toBe(true);
+
+        const response = await app.fetch(new Request((target as { href: string }).href));
+
+        expect([template, response.status, await response.json()]).toEqual([template, 200, { value: entered[name] }]);
+      }
+    }
   });
 });
 
