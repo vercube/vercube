@@ -4,9 +4,23 @@
  */
 const STDERR_LEVELS: ReadonlySet<string> = new Set(['warn', 'error', 'fatal']);
 
+/**
+ * How long an exiting process waits for a pipe that is full before it gives
+ * up on the lines that are left. Counted from the last byte that went out.
+ */
+const STALLED_AFTER = 1000;
+
+/** Milliseconds between two attempts to write to a full pipe. */
+const RETRY_EVERY = 5;
+
+const encoder = new TextEncoder();
+
+/** Writes to a file descriptor and returns how many bytes it took. */
+type WriteSync = (fd: number, chunk: Uint8Array) => number;
+
 /** The part of a writable stream the output needs. */
 interface OutputStream {
-  write: (chunk: string, callback?: (error?: Error | null) => void) => unknown;
+  write: (chunk: string | Uint8Array, callback?: (error?: Error | null) => void) => unknown;
   fd?: number;
   once?: (event: 'error', listener: () => void) => unknown;
   removeListener?: (event: 'error', listener: () => void) => unknown;
@@ -18,7 +32,7 @@ interface OutputProcess {
   stdout?: OutputStream;
   stderr?: OutputStream;
   once?: (event: 'exit', listener: () => void) => unknown;
-  getBuiltinModule?: (id: string) => { writeSync?: (fd: number, chunk: string) => unknown } | undefined;
+  getBuiltinModule?: (id: string) => { writeSync?: WriteSync } | undefined;
 }
 
 /**
@@ -130,11 +144,11 @@ export class BufferedOutput {
         continue;
       }
 
-      try {
-        writeSync(stream?.fd ?? 1, chunk);
-      } catch {
-        // a stream that cannot take a synchronous write right now
-        writeTo(stream, chunk);
+      const left = writeFully(writeSync, stream?.fd ?? 1, encoder.encode(chunk));
+
+      if (left !== null) {
+        // a descriptor that cannot be written to synchronously
+        writeTo(stream, left);
       }
     }
 
@@ -170,15 +184,46 @@ export class BufferedOutput {
 }
 
 /**
+ * Writes all of a chunk to a file descriptor. A pipe takes as much as it has
+ * room for, 64 KB as a rule, and refuses with `EAGAIN` while it is full, so
+ * this goes on until the reader has made room for the rest.
+ *
+ * @param {WriteSync} writeSync - `fs.writeSync`
+ * @param {number} fd - The file descriptor
+ * @param {Uint8Array} bytes - What to write
+ * @returns {Uint8Array | null} What could not be written, or null when everything was
+ */
+function writeFully(writeSync: WriteSync, fd: number, bytes: Uint8Array): Uint8Array | null {
+  let left = bytes;
+  let deadline = Date.now() + STALLED_AFTER;
+
+  while (left.byteLength > 0) {
+    try {
+      left = left.subarray(writeSync(fd, left));
+      deadline = Date.now() + STALLED_AFTER;
+    } catch (error) {
+      if ((error as { code?: unknown }).code !== 'EAGAIN' || Date.now() >= deadline) {
+        return left;
+      }
+
+      // the process is about to exit: there is no later to come back in
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RETRY_EVERY);
+    }
+  }
+
+  return null;
+}
+
+/**
  * Writes to a stream the way `console` does: a stream that fails, such as a
  * pipe whose reader went away, must not take the process down with an
  * unhandled `error` event. A log line that cannot be written is dropped.
  *
  * @param {OutputStream | undefined} stream - The stream
- * @param {string} chunk - What to write
+ * @param {string | Uint8Array} chunk - What to write
  * @returns {void}
  */
-function writeTo(stream: OutputStream | undefined, chunk: string): void {
+function writeTo(stream: OutputStream | undefined, chunk: string | Uint8Array): void {
   if (!stream) {
     return;
   }

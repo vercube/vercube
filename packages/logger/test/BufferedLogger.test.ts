@@ -7,7 +7,7 @@ const { initLogger, drainPlugin } = vi.hoisted(() => ({
 
 vi.mock('evlog', () => ({ log: {}, initLogger, drainPlugin }));
 
-const { BaseLogger } = await import('../src/Service/BaseLogger');
+const { BaseLogger, initLogger: initElsewhere } = await import('../src/Service/BaseLogger');
 
 /**
  * The options of the last `initLogger` call.
@@ -113,6 +113,30 @@ describe('BaseLogger output buffering', () => {
     } finally {
       process.env.NODE_ENV = before;
     }
+  });
+
+  it.each([
+    ['pretty output', { pretty: true }],
+    ['buffered: false', { pretty: false, buffered: false }],
+  ])('does not configure evlog again for %s, where it has nothing to take over', (_name, options) => {
+    logger.configure(options);
+    logger.bufferOutput();
+
+    expect(initLogger).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a configuration the application set with initLogger()', () => {
+    const own = { redact: { paths: ['user.password'] }, drain: vi.fn(), pretty: false };
+
+    logger.configure({ pretty: false });
+    initElsewhere(own);
+    logger.bufferOutput();
+
+    expect(lastConfig()).toBe(own);
+
+    // the last call wins, so the logger takes over with its next configuration
+    logger.configure({ pretty: false });
+    expect(lastConfig().silent).toBe(true);
   });
 
   it('goes back to one write per event when buffering is switched off', () => {
