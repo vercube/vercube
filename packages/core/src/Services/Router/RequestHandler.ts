@@ -9,6 +9,7 @@ import { shareError } from '../../Utils/Errors';
 import { mergeVary } from '../../Utils/Headers';
 import { rememberBody } from '../../Utils/KnownBody';
 import { isSameMiddleware, resolveSlots } from '../../Utils/MiddlewareUtils';
+import { own, ownResult, writable } from '../../Utils/OwnResponse';
 import { getStreamGuessedType, getStreamType, markLiveStream } from '../../Utils/Stream';
 import { skipsGlobalMiddlewares } from '../../Utils/Utils';
 import { checkRouteCors } from '../Cors/ResponseCors';
@@ -393,11 +394,13 @@ export class RequestHandler {
       }
 
       // no body, so no content type either
-      return new FastResponse(null, {
-        status: after.response.status,
-        statusText: after.response.statusText,
-        headers: after.response.headers,
-      });
+      return own(
+        new FastResponse(null, {
+          status: after.response.status,
+          statusText: after.response.statusText,
+          headers: after.response.headers,
+        }),
+      );
     } catch (error) {
       return await this.handleError(error);
     }
@@ -1364,14 +1367,14 @@ export class RequestHandler {
       }
 
       if (handlerResponse === undefined) {
-        return new FastResponse(null, fixed.empty);
+        return ownResult(new FastResponse(null, fixed.empty));
       }
 
       assertSerializable(handlerResponse);
 
       const text = JSON.stringify(handlerResponse);
 
-      return rememberBody(new FastResponse(text, fixed.json), text);
+      return rememberBody(ownResult(new FastResponse(text, fixed.json)), text);
     }
 
     if (handlerResponse instanceof Response) {
@@ -1380,7 +1383,7 @@ export class RequestHandler {
 
     // `JSON.stringify(undefined)` is not JSON, so a void handler answers 204
     if (handlerResponse === undefined) {
-      return new FastResponse(null, NO_CONTENT_RESPONSE_INIT);
+      return ownResult(new FastResponse(null, NO_CONTENT_RESPONSE_INIT));
     }
 
     if (isStream(handlerResponse)) {
@@ -1391,7 +1394,7 @@ export class RequestHandler {
 
     const text = JSON.stringify(handlerResponse);
 
-    return rememberBody(new FastResponse(text, JSON_RESPONSE_INIT), text);
+    return rememberBody(ownResult(new FastResponse(text, JSON_RESPONSE_INIT)), text);
   }
 
   /**
@@ -1621,11 +1624,13 @@ export class RequestHandler {
 
       const noContent = fakeResponse.status === 200;
 
-      return new FastResponse(null, {
-        status: noContent ? 204 : fakeResponse.status,
-        statusText: noContent ? 'No Content' : fakeResponse.statusText,
-        headers,
-      });
+      return ownResult(
+        new FastResponse(null, {
+          status: noContent ? 204 : fakeResponse.status,
+          statusText: noContent ? 'No Content' : fakeResponse.statusText,
+          headers,
+        }),
+      );
     }
 
     if (fakeResponseBody === null) {
@@ -1636,11 +1641,13 @@ export class RequestHandler {
 
     // FastResponse leaves the body untouched until it is written to the socket,
     // while the global Response would immediately wrap it in a ReadableStream.
-    const response = new FastResponse(body, {
-      status: fakeResponse.status ?? defaultStatus,
-      statusText: fakeResponse.statusText ?? defaultStatusText,
-      headers: fakeResponse.headers,
-    });
+    const response = ownResult(
+      new FastResponse(body, {
+        status: fakeResponse.status ?? defaultStatus,
+        statusText: fakeResponse.statusText ?? defaultStatusText,
+        headers: fakeResponse.headers,
+      }),
+    );
 
     return typeof body === 'string' ? rememberBody(response, body) : response;
   }
@@ -1649,7 +1656,8 @@ export class RequestHandler {
    * Processes and merges response overrides from middlewares or actions
    *
    * This method handles different response formats:
-   * - If a full Response object is provided, it's used directly
+   * - If a full Response object is provided, it's used in place of the base one: a copy of it,
+   *   as what runs after this writes to it, unless it is the one the middleware or action was handed
    * - If ResponseInit is provided, it's merged with the base response
    *
    * @param {Response | ResponseInit} response - The response or response options to apply
@@ -1661,7 +1669,7 @@ export class RequestHandler {
     let fakeResponse = base ?? new FastResponse();
 
     if (response != null && response instanceof FastResponse) {
-      return response as Response;
+      return response === base || response instanceof PendingResponse ? (response as Response) : writable(response as Response);
     } else if (response !== null) {
       const responseInit = response as ResponseInit;
 
@@ -1697,16 +1705,14 @@ const METHOD_NOT_ALLOWED = shareError(CoreErrors.METHOD_NOT_ALLOWED());
  *
  * @param {Response} response - The response
  * @param {string} allow - The methods the path is routed for
- * @returns {Response} The response, or a copy of it when its headers are immutable
+ * @returns {Response} The response with the header: a copy when it is not the framework's to change
  */
 function withAllow(response: Response, allow: string): Response {
-  try {
-    response.headers.set('allow', allow);
+  const target = writable(response);
 
-    return response;
-  } catch {
-    return mergeResponseHeaders(response, new FastResponse(undefined, { headers: { allow } }), false);
-  }
+  target.headers.set('allow', allow);
+
+  return target;
 }
 
 /**
@@ -1854,7 +1860,7 @@ class PendingResponse {
    * @returns {Response} A real response with this status and these headers
    */
   public toResponse(): Response {
-    return new FastResponse(null, { status: this.status, statusText: this.statusText, headers: this.headers });
+    return own(new FastResponse(null, { status: this.status, statusText: this.statusText, headers: this.headers }));
   }
 
   /**
@@ -1953,16 +1959,12 @@ function dropDecodedEncoding(response: Response): Response {
     return response;
   }
 
-  const headers = new Headers(response.headers);
+  const target = writable(response);
 
-  headers.delete('content-encoding');
-  headers.delete('content-length');
+  target.headers.delete('content-encoding');
+  target.headers.delete('content-length');
 
-  return new FastResponse(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
+  return target;
 }
 
 /**
@@ -2002,7 +2004,7 @@ function createStreamResponse(
   markLiveStream(stream);
 
   const type = getStreamType(stream);
-  const created = new FastResponse(stream, { status, headers: type ? { 'content-type': type } : undefined });
+  const created = own(new FastResponse(stream, { status, headers: type ? { 'content-type': type } : undefined }));
   const response = source ? mergeResponseHeaders(created, source, true, declaresJson) : created;
 
   if (!response.headers.has('content-type')) {
@@ -2022,7 +2024,7 @@ function createStreamResponse(
  * @returns {void}
  */
 function discardResult(result: unknown, answer?: Response): void {
-  if (typeof result !== 'object' || result === null) {
+  if (typeof result !== 'object' || result === null || result === answer) {
     return;
   }
 
@@ -2141,7 +2143,7 @@ function isRedirectOrCreated(status: number): boolean {
  *   such as an error response, so a `@SetHeader('Content-Type', ...)` meant for the handler does not mislabel them.
  *   Those responses do not get `SUCCESS_ONLY_HEADERS` either
  * @param {boolean} [declaresJson] - Whether the route itself set the initial content type, which is copied then
- * @returns {Response} The target with merged headers, or a copy of it when its headers are immutable
+ * @returns {Response} The target with merged headers: a copy when it is not the framework's to change
  */
 function mergeResponseHeaders(
   target: Response,
@@ -2150,7 +2152,10 @@ function mergeResponseHeaders(
   declaresJson: boolean = false,
 ): Response {
   // `Response.error()` is a network error - it has no headers to merge into.
-  if (target.type === 'error') {
+  // Told by its status: asking the framework's own response class for its
+  // `type` makes it build the native response, and lose the length of its body
+  // when it is copied.
+  if (target.status === 0) {
     return target;
   }
 
@@ -2197,47 +2202,31 @@ function mergeResponseHeaders(
     return target;
   }
 
-  const apply = (response: Response): Response => {
+  const response = writable(target);
+  const headers = response.headers;
+
+  try {
+    if (fetched) {
+      headers.delete('content-encoding');
+      headers.delete('content-length');
+    }
+
     for (const [key, value] of additions) {
-      response.headers.set(key, value);
+      headers.set(key, value);
     }
 
     for (const cookie of cookies) {
-      response.headers.append('set-cookie', cookie);
+      headers.append('set-cookie', cookie);
     }
-
-    return response;
-  };
-
-  // Headers of a fetched response are always immutable, so only try to write
-  // to the others.
-  if (!fetched) {
-    try {
-      return apply(target);
-    } catch (error) {
-      // Immutable headers (e.g. `Response.redirect()`) throw a TypeError on the
-      // first write, so nothing was applied yet - anything else is a real error.
-      if (!(error instanceof TypeError)) {
-        throw error;
-      }
+  } catch (error) {
+    // The only response written to as it came is a 101, whose headers some
+    // runtimes make immutable. The first write throws, so nothing was applied.
+    if (target.status !== 101 || !(error instanceof TypeError)) {
+      throw error;
     }
   }
 
-  // Re-wrap the same body in a new response, whose headers are writable.
-  const headers = new Headers(target.headers);
-
-  if (fetched) {
-    headers.delete('content-encoding');
-    headers.delete('content-length');
-  }
-
-  return apply(
-    new FastResponse(target.body, {
-      status: target.status,
-      statusText: target.statusText,
-      headers,
-    }),
-  );
+  return response;
 }
 
 /**

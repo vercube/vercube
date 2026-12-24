@@ -1,6 +1,7 @@
 import { FastResponse } from '../../Types/CommonTypes';
 import { isCompressible, mergeVary } from '../../Utils/Headers';
 import { knownBody, trackResponseBodies } from '../../Utils/KnownBody';
+import { own, trackOwnResponses, typed, writable } from '../../Utils/OwnResponse';
 import { isStreamResponse } from '../../Utils/Stream';
 import type { ConfigTypes } from '../../Types/ConfigTypes';
 import type { RouterTypes } from '../../Types/RouterTypes';
@@ -132,6 +133,7 @@ export class ResponseCompressor {
 
     // from here on the framework remembers the text of the responses it serializes
     trackResponseBodies();
+    trackOwnResponses();
 
     return compressor;
   }
@@ -171,17 +173,18 @@ export class ResponseCompressor {
    * compressed.
    *
    * @param {Request} request - The request being answered
-   * @param {Response} response - The response the application produced
+   * @param {Response} answer - The response the application produced
    * @param {RouterTypes.RouteCompression} [route] - What the route asked for with `@Compression()`
    * @returns {Response | Promise<Response>} The response to send
    */
-  public compress(request: Request, response: Response, route?: RouterTypes.RouteCompression): Response | Promise<Response> {
-    const status = response.status;
+  public compress(request: Request, answer: Response, route?: RouterTypes.RouteCompression): Response | Promise<Response> {
+    const status = answer.status;
 
     if (status < 200 || SKIPPED_STATUSES.has(status) || request.method === 'HEAD') {
-      return response;
+      return answer;
     }
 
+    const response = typed(answer);
     const headers = response.headers;
 
     // Already encoded, a part of a body, or marked as not to be transformed
@@ -359,11 +362,13 @@ export class ResponseCompressor {
       const result = await reader.read();
 
       if (result.done) {
-        return new FastResponse(concat(chunks, size) as BodyInit, {
-          status: response.status,
-          statusText: response.statusText,
-          headers: varyHeaders(new Headers(response.headers)),
-        });
+        return own(
+          new FastResponse(concat(chunks, size) as BodyInit, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: varyHeaders(new Headers(response.headers)),
+          }),
+        );
       }
 
       chunks.push(result.value);
@@ -384,11 +389,13 @@ export class ResponseCompressor {
    * @returns {Response} The response to send
    */
   private respond(response: Response, encoding: Encoding, body: ReadableStream<Uint8Array>): Response {
-    return new FastResponse(body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: this.encodedHeaders(response, encoding),
-    });
+    return own(
+      new FastResponse(body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: this.encodedHeaders(response, encoding),
+      }),
+    );
   }
 
   /**
@@ -593,7 +600,7 @@ export class ResponseCompressor {
 
     headers.set('content-length', String(body.byteLength));
 
-    return new FastResponse(body as BodyInit, { status: response.status, statusText: response.statusText, headers });
+    return own(new FastResponse(body as BodyInit, { status: response.status, statusText: response.statusText, headers }));
   }
 
   /**
@@ -699,21 +706,14 @@ function varyHeaders(headers: Headers): Headers {
  * could have been compressed for another client.
  *
  * @param {Response} response - The response
- * @returns {Response} The response, rebuilt when its headers cannot be changed
+ * @returns {Response} The response with the header: a copy when it is not the framework's to change
  */
 function withVary(response: Response): Response {
-  try {
-    varyHeaders(response.headers);
+  const target = writable(response);
 
-    return response;
-  } catch {
-    // the headers of a response that came from `fetch()` are immutable
-    return new FastResponse(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: varyHeaders(new Headers(response.headers)),
-    });
-  }
+  varyHeaders(target.headers);
+
+  return target;
 }
 
 /**

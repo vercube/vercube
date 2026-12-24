@@ -3,6 +3,7 @@ import { realpath, stat as statAsync } from 'node:fs/promises';
 import { extname, join, normalize, relative, sep } from 'node:path';
 import { isCompressible, mergeVary } from '../../Utils/Headers';
 import { mime } from '../../Utils/Mine';
+import { own } from '../../Utils/OwnResponse';
 import { getRequestPathname } from '../../Utils/Url';
 import type { ConfigTypes } from '../../Types/ConfigTypes';
 import type { Stats } from 'node:fs';
@@ -264,7 +265,7 @@ export class StaticRequestHandler {
 
         // Checked on the requested path and on the resolved one, as a link to a dotfile is still a dotfile
         if (dotfiles !== 'allow' && (hasDotSegment(relativePath) || hasDotSegment(relative(realRoot, realFile)))) {
-          return dotfiles === 'deny' ? new Response(null, { status: 403 }) : undefined;
+          return dotfiles === 'deny' ? own(new Response(null, { status: 403 })) : undefined;
         }
 
         const stats = await statAsync(realFile);
@@ -383,18 +384,16 @@ export class StaticRequestHandler {
         headers.delete('Content-Length');
         headers.delete('Content-Encoding');
 
-        return new Response(null, { status: 304, headers });
+        return own(new Response(null, { status: 304, headers }));
       }
     }
 
     if (request.method === 'HEAD') {
-      return new Response(null, { headers });
+      return own(new Response(null, { headers }));
     }
 
     const stream = readOnDemand(sibling?.path ?? path);
-    return new Response(stream as any, {
-      headers,
-    });
+    return own(new Response(stream as any, { headers }));
   }
 }
 

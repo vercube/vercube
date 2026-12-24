@@ -1,6 +1,7 @@
 import { CoreErrors } from '../../Errors/Catalog';
 import { FastResponse } from '../../Types/CommonTypes';
 import { mergeVary } from '../../Utils/Headers';
+import { own, trackOwnResponses, writable } from '../../Utils/OwnResponse';
 import type { ConfigTypes } from '../../Types/ConfigTypes';
 
 /** Methods a preflight allows when `methods` is not set. */
@@ -55,6 +56,8 @@ export class ResponseCors {
    * @param {(error: unknown) => void} [report] - Told what an `origin` function threw
    */
   constructor(setting?: boolean | ConfigTypes.CorsOptions, report?: (error: unknown) => void) {
+    trackOwnResponses();
+
     this.fBaseOptions = setting ? (setting === true ? {} : setting) : null;
     this.fBase = this.fBaseOptions === null ? null : compile(this.fBaseOptions, '`cors` in the configuration', report);
     this.fReport = report;
@@ -125,7 +128,7 @@ export class ResponseCors {
       }
     }
 
-    return new FastResponse(null, { status: 204, statusText: 'No Content', headers });
+    return own(new FastResponse(null, { status: 204, statusText: 'No Content', headers }));
   }
 
   /**
@@ -238,7 +241,7 @@ function setOrigin(headers: Headers, policy: Policy, origin: string | null, requ
  * @param {Request} request - The request being answered
  * @param {Response} response - The response the application produced
  * @param {Policy} policy - The policy of the route
- * @returns {Response} The same response, or a copy when its headers cannot be written to
+ * @returns {Response} The response with the headers: a copy when it is not the framework's to change
  */
 function decorate(request: Request, response: Response, policy: Policy): Response {
   // `Response.error()` has status 0 and no headers to add to. A 101 hands the
@@ -250,33 +253,13 @@ function decorate(request: Request, response: Response, policy: Policy): Respons
 
   const origin = policy.wildcard ? null : request.headers.get('origin');
 
-  const write = (headers: Headers): void => {
-    if (setOrigin(headers, policy, origin, request) && policy.exposedHeaders !== undefined) {
-      headers.set('access-control-expose-headers', policy.exposedHeaders);
-    }
-  };
+  const target = writable(response);
 
-  try {
-    write(response.headers);
-
-    return response;
-  } catch (error) {
-    // Immutable headers (a fetched response, `Response.redirect()`) throw a
-    // TypeError on the first write, so nothing was applied yet.
-    if (!(error instanceof TypeError)) {
-      throw error;
-    }
+  if (setOrigin(target.headers, policy, origin, request) && policy.exposedHeaders !== undefined) {
+    target.headers.set('access-control-expose-headers', policy.exposedHeaders);
   }
 
-  const headers = new Headers(response.headers);
-
-  write(headers);
-
-  return new FastResponse(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
+  return target;
 }
 
 /**

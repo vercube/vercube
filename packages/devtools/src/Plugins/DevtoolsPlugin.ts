@@ -237,7 +237,7 @@ export class DevtoolsPlugin extends BasePlugin<DevtoolsTypes.Options> {
   private resolveOptions(config: ConfigTypes.Config, options?: DevtoolsTypes.Options): DevtoolsTypes.ResolvedOptions {
     // `playground` is a boolean or an object, which `defu` cannot merge into
     // the object default, so it is resolved by hand.
-    const { playground, ...rest } = options ?? {};
+    const { playground, allowedHosts, ...rest } = options ?? {};
     const merged = defu(rest, DEFAULT_DEVTOOLS_OPTIONS) as DevtoolsTypes.ResolvedOptions;
 
     // An empty or slash-only mount would claim every route, so fall back to the default.
@@ -247,6 +247,9 @@ export class DevtoolsPlugin extends BasePlugin<DevtoolsTypes.Options> {
       ...merged,
       enabled: this.isEnabled(config, options),
       path: trimmed ? `/${trimmed}` : DEFAULT_DEVTOOLS_OPTIONS.path,
+      // the name the application listens on was chosen by the developer
+      allowedHosts:
+        allowedHosts === true ? true : [...(allowedHosts ?? []), ...(config.server?.host ? [config.server.host] : [])],
       playground: this.resolvePlayground(playground),
     };
   }

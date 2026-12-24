@@ -6,6 +6,7 @@ import { EVLOG_REQUEST_LOGGER_KEY } from '../../Middleware/EvlogMiddleware';
 import { FastResponse } from '../../Types/CommonTypes';
 import { isSharedError } from '../../Utils/Errors';
 import { rememberBody } from '../../Utils/KnownBody';
+import { own } from '../../Utils/OwnResponse';
 import { ConfigProvider } from '../Introspection/Providers/ConfigProvider';
 import { RequestContext } from '../Router/RequestContext';
 import { ErrorHandlerProvider } from './ErrorHandlerProvider';
@@ -83,13 +84,7 @@ export class DefaultErrorHandlerProvider extends ErrorHandlerProvider {
         }
       }
 
-      return rememberBody(
-        new FastResponse(text, {
-          status,
-          headers: JSON_HEADERS,
-        }),
-        text,
-      );
+      return rememberBody(own(new FastResponse(text, { status, headers: JSON_HEADERS })), text);
     }
 
     this.gLogger.error(error);
@@ -115,13 +110,7 @@ export class DefaultErrorHandlerProvider extends ErrorHandlerProvider {
 
     const text = JSON.stringify(body, undefined, indent);
 
-    return rememberBody(
-      new FastResponse(text, {
-        status,
-        headers: JSON_HEADERS,
-      }),
-      text,
-    );
+    return rememberBody(own(new FastResponse(text, { status, headers: JSON_HEADERS })), text);
   }
 
   /**

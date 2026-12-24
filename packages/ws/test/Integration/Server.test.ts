@@ -1,8 +1,10 @@
 // oxlint-disable no-unused-vars
 import { createServer } from 'node:http';
-import { createServer as createNetServer } from 'node:net';
+import { createServer as createNetServer, connect as connectSocket } from 'node:net';
+import { inspect } from 'node:util';
 import { createApp } from '@vercube/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { Logger } from '@vercube/logger';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   Data,
   Message,
@@ -130,6 +132,36 @@ afterEach(async () => {
 });
 
 /**
+ * Opens a websocket by hand and sends a frame with reserved bits set, which no
+ * browser would, then waits for the server to end the connection.
+ */
+function sendInvalidFrame(url: string, headers: Record<string, string>): Promise<void> {
+  const { hostname, port, pathname, search } = new URL(url);
+
+  return new Promise((resolve, reject) => {
+    const socket = connectSocket(Number(port), hostname, () =>
+      socket.write(
+        [
+          `GET ${pathname}${search} HTTP/1.1`,
+          `Host: ${hostname}:${port}`,
+          'Connection: Upgrade',
+          'Upgrade: websocket',
+          'Sec-WebSocket-Version: 13',
+          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+          ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+          '',
+          '',
+        ].join('\r\n'),
+      ),
+    );
+
+    socket.once('data', () => socket.write(new Uint8Array([0xf1, 0x80, 0, 0, 0, 0])));
+    socket.on('close', () => resolve());
+    socket.on('error', reject);
+  });
+}
+
+/**
  * Boots an application with the gateway.
  */
 async function boot(port: number, maxPayload?: number): Promise<WebsocketService> {
@@ -222,5 +254,25 @@ describe.each([
     client.ws.send(new Uint8Array(64));
 
     expect((await client.closed).code).toBe(1009);
+  });
+
+  it('logs a protocol error without the request of the client', async () => {
+    const { url } = await start();
+    const error = vi.spyOn(app!.container.get(Logger), 'error').mockImplementation(() => {});
+
+    await sendInvalidFrame(`${url}/ws/boards/42?token=secret`, {
+      cookie: 'sid=cookie-secret',
+      authorization: 'Bearer auth-secret',
+    });
+    await vi.waitFor(() => expect(error).toHaveBeenCalled());
+
+    const logged = inspect(error.mock.calls, { depth: 10, showHidden: true });
+
+    expect(error).toHaveBeenCalledExactlyOnceWith('WebsocketService::initialize', expect.stringMatching(/^Error: .+/), {
+      peer: expect.any(String),
+      namespace: '/ws/boards/:boardid',
+    });
+    expect(logged).not.toMatch(/cookie-secret|auth-secret|token=secret/);
+    expect(logged.length).toBeLessThan(500);
   });
 });
