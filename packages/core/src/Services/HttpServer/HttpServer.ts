@@ -3,6 +3,7 @@ import { Container, Inject } from '@vercube/di';
 import { Logger } from '@vercube/logger';
 import { serve } from 'srvx';
 import { tryServeSpaIndex } from '../../Common/ServeStatic';
+import { CoreErrors } from '../../Errors/Catalog';
 import { ownsSignals } from '../../Utils/Health';
 import { getRequestPathname } from '../../Utils/Url';
 import { ResponseCompressor } from '../Compression/ResponseCompressor';
