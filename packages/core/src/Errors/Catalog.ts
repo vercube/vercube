@@ -395,6 +395,15 @@ export const CoreErrors = defineErrorCatalog('VERCUBE_CORE', {
     create: typeError,
   },
 
+  // HTTPS
+
+  HTTPS_CERTIFICATE_INVALID: {
+    message: ({ option, path, reason }: { option: string; path: string; reason: string }) =>
+      `server.https.${option} ${reason}: ${path}`,
+    why: 'The configuration asks for HTTPS and names a key and a certificate, and the server needs both to listen. The file the message names does not exist, may not be read by this user, or holds something other than PEM text. The server does not fall back to plain HTTP, which would send everything unencrypted without a word.',
+    fix: 'Give `server.https.key` and `server.https.cert` the paths of two PEM files, relative to the directory the application is started in, or their contents. Remove `server.https` when a proxy or the platform ends the encrypted connection.',
+  },
+
   // CORS
 
   CORS_WILDCARD_WITH_CREDENTIALS: {

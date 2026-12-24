@@ -130,6 +130,23 @@ export namespace ConfigTypes {
   }
 
   /**
+   * The certificate a server answers HTTPS with.
+   */
+  export interface HttpsOptions {
+    /**
+     * Path to the private key in PEM format, relative to the working
+     * directory, or the key itself.
+     */
+    key: string;
+
+    /**
+     * Path to the certificate in PEM format, relative to the working
+     * directory, or the certificate itself.
+     */
+    cert: string;
+  }
+
+  /**
    * Server configuration options for the application.
    */
   export interface ServerOptions {
@@ -156,21 +173,12 @@ export namespace ConfigTypes {
     reusePort?: boolean;
 
     /**
-     * HTTPS configuration options.
+     * Serves HTTPS in place of HTTP, with this certificate. Leave it out behind
+     * a proxy or a platform that ends the encrypted connection itself.
+     *
+     * @default false
      */
-    https?:
-      | false
-      | {
-          /**
-           * Path to the SSL key file.
-           */
-          key: string;
-
-          /**
-           * Path to the SSL certificate file.
-           */
-          cert: string;
-        };
+    https?: false | HttpsOptions;
 
     /**
      * Maximum request body size in bytes read by `@Body()`. Larger bodies are
