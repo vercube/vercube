@@ -296,4 +296,76 @@ describe('static actions', () => {
     expect(first.headers.get('x-echo')).toBe('one');
     expect(second.headers.get('x-echo')).toBe('two');
   });
+
+  it('applies a decorator written above the one that registers the route', async () => {
+    class AboveBase {
+      @SetHeader('x-a', 'b')
+      @Get('/inherited')
+      public inherited(): unknown {
+        return { ok: true };
+      }
+    }
+
+    @Controller('/above')
+    class AboveController extends AboveBase {
+      @SetHeader('x-a', 'b')
+      @Get('/header')
+      public header(): unknown {
+        return { ok: true };
+      }
+
+      @Status(202)
+      @Get('/status')
+      public status(): unknown {
+        return { ok: true };
+      }
+
+      @Redirect('/target', 302)
+      @Get('/redirect')
+      public redirect(): void {}
+
+      @SetHeader('x-order', 'above')
+      @Get('/both')
+      @SetHeader('x-order', 'below')
+      @SetHeader('x-a', 'b')
+      public both(): unknown {
+        return { ok: true };
+      }
+
+      @SetHeader('x-a', 'b')
+      @Middleware(NoopMiddleware)
+      @Get('/middleware')
+      public middleware(): unknown {
+        return { ok: true };
+      }
+    }
+
+    // decorators are applied once, controllers are created once per application
+    for (let index = 0; index < 2; index++) {
+      const app = await createApp({
+        cfg: { requestLogging: false, requestContext: false },
+        setup: ({ container }) => {
+          container.bind(AboveController);
+        },
+      });
+
+      const fetch = (path: string): Promise<Response> =>
+        Promise.resolve(app.fetch(new Request(`http://localhost/above${path}`, { redirect: 'manual' })));
+
+      expect((await fetch('/header')).headers.get('x-a')).toBe('b');
+      expect((await fetch('/status')).status).toBe(202);
+      expect((await fetch('/middleware')).headers.get('x-a')).toBe('b');
+      expect((await fetch('/inherited')).headers.get('x-a')).toBe('b');
+
+      const redirect = await fetch('/redirect');
+      expect(redirect.status).toBe(302);
+      expect(redirect.headers.get('location')).toBe('/target');
+
+      // decorators apply from the bottom up, so the topmost has the last word
+      const both = await fetch('/both');
+      expect(both.headers.get('x-order')).toBe('above');
+      expect(both.headers.get('x-a')).toBe('b');
+      expect(app.container.get(Router).match('GET', '/above/both')!.data.actions).toHaveLength(3);
+    }
+  });
 });

@@ -123,7 +123,7 @@ export function selectStaticRoutes(routes: StaticRoute[]): { paths: string[]; sk
       skipped.push({ route: name, reason: `a ${route.method} needs a server` });
     } else if (route.sse) {
       skipped.push({ route: name, reason: 'an event stream needs a server' });
-    } else if (/[:*]/.test(route.path)) {
+    } else if (/[:*({\\]/.test(route.path)) {
       skipped.push({ route: name, reason: 'the path has parameters: list the paths to render with --routes' });
     } else if (route.args.length > 0) {
       const kinds = [...new Set(route.args.map((arg) => arg.type))].join(', ');

@@ -55,6 +55,7 @@ describe('selectStaticRoutes()', () => {
       route('DELETE', '/api/posts/:id', { args: [{ type: 'param' }] }),
       route('GET', '/api/posts/:id', { args: [{ type: 'param' }] }),
       route('GET', '/files/**:path'),
+      route('GET', String.raw`/pages/(\d+)`),
       route('GET', '/search', { args: [{ type: 'query' }, { type: 'query' }, { type: 'header' }] }),
       route('GET', '/events', { sse: true }),
     ]);
@@ -65,6 +66,7 @@ describe('selectStaticRoutes()', () => {
       { route: 'DELETE /api/posts/:id', reason: 'a DELETE needs a server' },
       { route: 'GET /api/posts/:id', reason: 'the path has parameters: list the paths to render with --routes' },
       { route: 'GET /files/**:path', reason: 'the path has parameters: list the paths to render with --routes' },
+      { route: String.raw`GET /pages/(\d+)`, reason: 'the path has parameters: list the paths to render with --routes' },
       {
         route: 'GET /search',
         reason: 'the handler reads the request (query, header): list the path with --routes to render it anyway',
