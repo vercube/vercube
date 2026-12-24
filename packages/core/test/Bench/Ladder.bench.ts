@@ -2,6 +2,7 @@ import { describe, test } from 'vitest';
 import { z } from 'zod';
 import * as core from '../../src';
 import { createLadderApp, RUNGS } from './Ladder/Ladder';
+import { CALLS, repeatAsync } from './Repeat';
 
 /**
  * The benchmark ladder, in process: `app.fetch()` on the bare configuration.
@@ -14,18 +15,21 @@ import { createLadderApp, RUNGS } from './Ladder/Ladder';
  */
 const app = await createLadderApp(core, z, { variant: 'bare' });
 
-describe('[Bench] Ladder', () => {
+describe(`[Bench] Ladder (x${CALLS})`, () => {
   for (const rung of RUNGS.filter((entry) => entry.variant === 'bare' && entry.stream !== true)) {
     test(rung.title, async ({ bench }) => {
-      await bench(rung.title, async () => {
-        await app.fetch(
-          new Request(`http://localhost${rung.path}`, {
-            method: rung.method,
-            headers: rung.headers,
-            body: rung.body,
-          }),
-        );
-      }).run();
+      await bench(
+        rung.title,
+        repeatAsync(async () => {
+          await app.fetch(
+            new Request(`http://localhost${rung.path}`, {
+              method: rung.method,
+              headers: rung.headers,
+              body: rung.body,
+            }),
+          );
+        }),
+      ).run();
     });
   }
 });
