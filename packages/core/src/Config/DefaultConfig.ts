@@ -11,14 +11,20 @@ export const defaultConfig: ConfigTypes.Config = {
   logLevel: 'debug',
 
   /**
-   * Production mode disabled by default
+   * Production mode, on with `NODE_ENV=production`. Read when an application
+   * is created: a bundle for a platform that sets no `NODE_ENV` sets it
+   * itself, and its imports have run by then.
    */
-  production: process.env.NODE_ENV === 'production',
+  get production(): boolean {
+    return process.env.NODE_ENV === 'production';
+  },
 
   /**
-   * Development mode disabled by default
+   * Development mode, on without `NODE_ENV=production`
    */
-  dev: process.env.NODE_ENV !== 'production',
+  get dev(): boolean {
+    return process.env.NODE_ENV !== 'production';
+  },
 
   /**
    * Build configuration settings

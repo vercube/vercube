@@ -15,7 +15,7 @@ import type { App } from '@vercube/core';
  * import { createApp } from '@vercube/core';
  * import { WebsocketPlugin } from '@vercube/ws';
  *
- * const app = createApp({
+ * const app = await createApp({
  *   setup: async (app) => {
  *     app.addPlugin(WebsocketPlugin, { allowedOrigins: ['https://app.example.com'] });
  *   }

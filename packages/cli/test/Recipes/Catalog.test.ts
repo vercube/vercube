@@ -130,7 +130,11 @@ describe('module recipes', () => {
     expect(entry).toContain('export const netlify: NetlifyHandler = toServerlessHandler(app);');
     // the default export of the template stays: the function imports the named one
     expect(entry).toContain('export default');
-    expect(files['netlify/functions/api.mts']).toContain("import { netlify } from '../../dist/index.mjs';");
+    // NODE_ENV has to be there before the application is loaded, and a static import would be hoisted above it
+    expect(files['netlify/functions/api.mts']).toMatch(
+      /process\.env\.NODE_ENV \?\?= [^\n]+'production';[^]+const \{ netlify \} = await import\('\.\.\/\.\.\/dist\/index\.mjs'\);/,
+    );
+    expect(files['netlify/functions/api.mts']).not.toMatch(/^import \{ netlify \}/m);
     expect(files['netlify/functions/api.mts']).toContain("path: '/*', preferStatic: true");
     expect(files['netlify.toml']).toContain('publish = "public"');
     expect(files['netlify.toml']).toContain('directory = "netlify/functions"');

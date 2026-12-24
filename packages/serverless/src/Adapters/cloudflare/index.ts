@@ -126,8 +126,14 @@ export interface CloudflareHandler<Env = Record<string, unknown>> {
  *
  * const app = await createApp();
  *
+ * // `vercube dev` needs it, and it binds nothing on Workers
+ * await app.listen();
+ *
  * export default toServerlessHandler(app);
  * ```
+ *
+ * The startup hooks (`app.onStart()`) have run before the first request is
+ * answered, also for an application that never called `listen()`.
  *
  * Pass a function instead of the application to create it on the first
  * request, for an application whose setup does something Workers only allow
@@ -161,6 +167,9 @@ export function toServerlessHandler<Env = Record<string, unknown>>(app: App | ((
 
     // Cloudflare compresses responses at the edge, and negotiates the encoding itself
     instance.container.get(HttpServer).disableCompression();
+
+    // runs once, whether the entry called `app.listen()` or not
+    await instance.start();
 
     return instance;
   };
