@@ -31,6 +31,7 @@ import {
 } from '../../src';
 import { ResponseCompressor } from '../../src/Services/Compression/ResponseCompressor';
 import { rememberBody } from '../../src/Utils/KnownBody';
+import { own } from '../../src/Utils/OwnResponse';
 
 const LARGE = 'vercube compresses this line. '.repeat(200);
 const SMALL = 'tiny';
@@ -618,7 +619,7 @@ describe('response compression', () => {
 
     it('does not ask a response for its body when the client accepts no encoding', async () => {
       const compressor = (await ResponseCompressor.create(true))!;
-      const response = new Response(LARGE, { headers: { 'content-type': 'text/plain' } });
+      const response = own(new Response(LARGE, { headers: { 'content-type': 'text/plain' } }));
       let asked = false;
 
       Object.defineProperty(response, 'body', {
@@ -873,7 +874,10 @@ describe('response compression', () => {
   describe('a body the framework serialized', () => {
     /** A response remembered the way the request handler remembers the ones it builds. */
     const serialized = (text: string, headers: Record<string, string> = {}): { response: Response; asked: () => boolean } => {
-      const response = rememberBody(new Response(text, { headers: { 'content-type': 'application/json', ...headers } }), text);
+      const response = rememberBody(
+        own(new Response(text, { headers: { 'content-type': 'application/json', ...headers } })),
+        text,
+      );
       const body = response.body;
       let asked = false;
 

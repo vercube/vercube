@@ -32,6 +32,16 @@ export namespace DevtoolsTypes {
     token?: string | null;
 
     /**
+     * Host names devtools answer to without a token, on top of `localhost`,
+     * the names below it, IP addresses and `server.host`. `.example.com`
+     * stands for the name and everything below it, `true` for any host, which
+     * lets a website you visit read devtools through DNS rebinding. Not used
+     * with a token.
+     * @default []
+     */
+    allowedHosts?: string[] | true;
+
+    /**
      * Size of the in-memory request ring buffer.
      * @default 250
      */

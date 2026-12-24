@@ -1,5 +1,5 @@
 import { CoreErrors } from '../../Errors/Catalog';
-import { FastResponse } from '../../Types/CommonTypes';
+import { trackOwnResponses, writable } from '../../Utils/OwnResponse';
 import type { ConfigTypes } from '../../Types/ConfigTypes';
 
 /** `Strict-Transport-Security` lifetime when none is set: 180 days. */
@@ -43,6 +43,8 @@ export class ResponseSecurityHeaders {
    * @param {boolean | ConfigTypes.SecurityHeadersOptions | undefined} setting - The `securityHeaders` setting of the configuration
    */
   constructor(setting?: boolean | ConfigTypes.SecurityHeadersOptions) {
+    trackOwnResponses();
+
     this.fBaseOptions = setting ? (setting === true ? {} : setting) : null;
     this.fBase = this.fBaseOptions === null ? null : compile(this.fBaseOptions, '`securityHeaders` in the configuration');
   }
@@ -232,7 +234,7 @@ function isSecure(request: Request): boolean {
  * @param {Request} request - The request being answered
  * @param {Response} response - The response the application produced
  * @param {Plan} plan - The headers to add
- * @returns {Response} The same response, or a copy when its headers cannot be written to
+ * @returns {Response} The response with the headers: a copy when it is not the framework's to change
  */
 function decorate(request: Request, response: Response, plan: Plan): Response {
   // `Response.error()` has status 0 and no headers to add to. A 101 hands the
@@ -244,39 +246,20 @@ function decorate(request: Request, response: Response, plan: Plan): Response {
 
   const hsts = plan.hsts !== undefined && isSecure(request) ? plan.hsts : undefined;
 
-  const write = (headers: Headers): void => {
-    for (const [name, value] of plan.always) {
-      if (!headers.has(name)) {
-        headers.set(name, value);
-      }
-    }
+  const target = writable(response);
+  const headers = target.headers;
 
-    if (hsts !== undefined && !headers.has('strict-transport-security')) {
-      headers.set('strict-transport-security', hsts);
-    }
-  };
-
-  try {
-    write(response.headers);
-
-    return response;
-  } catch (error) {
-    // Immutable headers (a fetched response, `Response.redirect()`) throw a
-    // TypeError on the first write, so nothing was applied yet.
-    if (!(error instanceof TypeError)) {
-      throw error;
+  for (const [name, value] of plan.always) {
+    if (!headers.has(name)) {
+      headers.set(name, value);
     }
   }
 
-  const headers = new Headers(response.headers);
+  if (hsts !== undefined && !headers.has('strict-transport-security')) {
+    headers.set('strict-transport-security', hsts);
+  }
 
-  write(headers);
-
-  return new FastResponse(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
+  return target;
 }
 
 /**
