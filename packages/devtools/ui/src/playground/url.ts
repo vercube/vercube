@@ -7,10 +7,16 @@
 
 /** One placeholder of a route template. */
 export interface PathParam {
-  /** Name the value is entered under: `id` for `:id`, `*` and `**` for wildcards. */
+  /**
+   * Name the value is entered under: `id` for `:id`, `*` and `**` for
+   * wildcards, and the position for an expression without a name, `0` for the
+   * first, which is the name `@Param()` reads it under.
+   */
   name: string;
-  /** True for `**`, which swallows the rest of the path, slashes included. */
+  /** True for `**`, `:name+` and `:name*`, which swallow the rest of the path, slashes included. */
   rest: boolean;
+  /** Set for `:name?` and `:name*`, which the path may go without. */
+  optional?: true;
 }
 
 /** A name and a value: a query entry, a header, a form field. */
@@ -26,36 +32,125 @@ export interface BuiltPath {
   missing: string[];
 }
 
-/** A `:name` placeholder inside one path segment. */
-const NAMED = /:([A-Za-z_]\w*)/g;
+/** A placeholder and how it is shown while it has no value. */
+interface Placeholder extends PathParam {
+  text: string;
+}
+
+/** The name at the start of a string. */
+const NAME = /^[A-Za-z_]\w*/;
+
+/**
+ * Finds the end of a parenthesised expression. The router accepts a route only
+ * when the parentheses of a segment close in it.
+ *
+ * @param segment - A template segment
+ * @param start - Index of the opening parenthesis
+ * @returns The index after the closing one
+ */
+function endOfGroup(segment: string, start: number): number {
+  let depth = 0;
+
+  for (let index = start; index < segment.length; index++) {
+    if (segment[index] === '\\') {
+      index++;
+    } else if (segment[index] === '(') {
+      depth++;
+    } else if (segment[index] === ')' && --depth === 0) {
+      return index + 1;
+    }
+  }
+
+  return segment.length;
+}
+
+/**
+ * Takes a route template apart: for each segment, its literal text and its
+ * placeholders.
+ *
+ * The router's syntax is `:name` for one segment (or part of one), with an
+ * optional expression (`:id(\d+)`) and modifier: `?` for a value that may be
+ * left out, `+` for one or more segments, `*` for any number of them. `*` is
+ * an unnamed segment, `**` or `**:name` the rest of the path, `(\d+)` an
+ * expression without a name, and a backslash makes the next character literal.
+ *
+ * @param template - Route template
+ * @returns The parts of every segment
+ */
+function parseTemplate(template: string): (string | Placeholder)[][] {
+  let unnamed = 0;
+
+  return template.split('/').map((segment) => {
+    if (segment === '**') {
+      unnamed++;
+
+      return [{ name: '**', rest: true, text: segment }];
+    }
+
+    if (segment.startsWith('**:')) {
+      return [{ name: segment.slice(3), rest: true, text: segment }];
+    }
+
+    const parts: (string | Placeholder)[] = [];
+    let index = 0;
+
+    while (index < segment.length) {
+      const char = segment[index];
+      const name = char === ':' ? NAME.exec(segment.slice(index + 1))?.[0] : undefined;
+
+      if (char === '\\' && index + 1 < segment.length) {
+        parts.push(segment[index + 1]);
+        index += 2;
+      } else if (name !== undefined) {
+        index += 1 + name.length;
+
+        if (segment[index] === '(') {
+          index = endOfGroup(segment, index);
+        }
+
+        const modifier = /[*+?]/.exec(segment[index] ?? '')?.[0];
+
+        if (modifier !== undefined) {
+          index++;
+        }
+
+        // Shown without the expression and the modifier: in a URL a `?` starts
+        // the query and a backslash is a slash.
+        parts.push({
+          name,
+          rest: modifier === '+' || modifier === '*',
+          ...(modifier === '?' || modifier === '*' ? { optional: true } : {}),
+          text: `:${name}`,
+        });
+      } else if (char === '(') {
+        index = endOfGroup(segment, index);
+        parts.push({ name: String(unnamed), rest: false, text: `:${unnamed}` });
+        unnamed++;
+      } else if (char === '*') {
+        index++;
+        unnamed++;
+        parts.push({ name: '*', rest: false, text: '*' });
+      } else {
+        parts.push(char);
+        index++;
+      }
+    }
+
+    return parts;
+  });
+}
 
 /**
  * Lists the placeholders of a route template, in order.
- *
- * The router's syntax is `:name` for one segment (or part of one), `*` for one
- * unnamed segment and `**` or `**:name` for the rest of the path.
  *
  * @param template - Route template, such as `/users/:id`
  * @returns The placeholders
  */
 export function pathParams(template: string): PathParam[] {
-  const params: PathParam[] = [];
-
-  for (const segment of template.split('/')) {
-    if (segment === '*') {
-      params.push({ name: '*', rest: false });
-    } else if (segment === '**') {
-      params.push({ name: '**', rest: true });
-    } else if (segment.startsWith('**:')) {
-      params.push({ name: segment.slice(3), rest: true });
-    } else {
-      for (const match of segment.matchAll(NAMED)) {
-        params.push({ name: match[1], rest: false });
-      }
-    }
-  }
-
-  return params;
+  return parseTemplate(template)
+    .flat()
+    .filter((part) => typeof part !== 'string')
+    .map(({ name, rest, optional }) => (optional ? { name, rest, optional } : { name, rest }));
 }
 
 /**
@@ -75,7 +170,8 @@ function encodeRest(value: string): string {
  * Fills a route template with values.
  *
  * A placeholder without a value is left in place, so the preview shows what is
- * still missing, and is reported so the caller can refuse to send.
+ * still missing, and is reported so the caller can refuse to send. One that is
+ * optional is left out instead, with its segment when it is all of it.
  *
  * @param template - Route template
  * @param values - Values by placeholder name
@@ -83,53 +179,36 @@ function encodeRest(value: string): string {
  */
 export function buildPath(template: string, values: Record<string, string>): BuiltPath {
   const missing: string[] = [];
+  const segments: string[] = [];
 
-  /**
-   * Reads one value, noting when there is none.
-   *
-   * @param name - Placeholder name
-   * @returns The value, or undefined
-   */
-  const read = (name: string): string | undefined => {
-    const value = values[name];
+  for (const parts of parseTemplate(template)) {
+    let segment = '';
+    let leftOut = false;
 
-    if (value === undefined || value === '') {
-      missing.push(name);
+    for (const part of parts) {
+      if (typeof part === 'string') {
+        segment += part;
+        continue;
+      }
 
-      return undefined;
+      const value = values[part.name] ?? '';
+
+      if (value !== '') {
+        segment += part.rest ? encodeRest(value) : encodeURIComponent(value);
+      } else if (part.optional) {
+        leftOut = true;
+      } else {
+        missing.push(part.name);
+        segment += part.text;
+      }
     }
 
-    return value;
-  };
+    if (segment !== '' || !leftOut) {
+      segments.push(segment);
+    }
+  }
 
-  const path = template
-    .split('/')
-    .map((segment) => {
-      if (segment === '*' || segment === '**') {
-        const value = read(segment);
-
-        if (value === undefined) {
-          return segment;
-        }
-
-        return segment === '**' ? encodeRest(value) : encodeURIComponent(value);
-      }
-
-      if (segment.startsWith('**:')) {
-        const value = read(segment.slice(3));
-
-        return value === undefined ? segment : encodeRest(value);
-      }
-
-      return segment.replaceAll(NAMED, (placeholder, name: string) => {
-        const value = read(name);
-
-        return value === undefined ? placeholder : encodeURIComponent(value);
-      });
-    })
-    .join('/');
-
-  return { path: path || '/', missing };
+  return { path: segments.join('/') || '/', missing };
 }
 
 /**

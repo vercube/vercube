@@ -139,7 +139,11 @@ export function describeForm(route: IntrospectionTypes.RouteDescription): FormMo
 
   return {
     methods,
-    params: pathParams(route.path).map((param) => ({ ...param, required: true, schema: paramSchemas.get(param.name) })),
+    params: pathParams(route.path).map((param) => ({
+      ...param,
+      required: param.optional !== true,
+      schema: paramSchemas.get(param.name),
+    })),
     query: [...query.values()],
     headers: named('header'),
     cookies: named('cookie'),
@@ -195,7 +199,9 @@ export function validateDraft(
     const value = draft.params[param.name] ?? '';
 
     if (value === '') {
-      params.push({ path: param.name, message: 'is required' });
+      if (param.required) {
+        params.push({ path: param.name, message: 'is required' });
+      }
     } else if (param.schema !== undefined) {
       params.push(...checkSchema(param.schema, value, { wire: true }).map((issue) => ({ ...issue, path: param.name })));
     }
