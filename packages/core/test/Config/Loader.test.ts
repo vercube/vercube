@@ -12,6 +12,9 @@ vi.mock('c12', () => {
   };
 });
 
+/** What `NODE_ENV` makes of the mode in a test. The loader adds it itself, c12 is not asked for it. */
+const MODE = { dev: true, production: false };
+
 describe('Config loader', () => {
   let mockLoadConfig: ReturnType<typeof vi.fn>;
   let mockSetupDotenv: ReturnType<typeof vi.fn>;
@@ -57,6 +60,7 @@ describe('Config loader', () => {
     );
     // defu merges loaded config with overrides, with overrides taking precedence
     expect(config).toEqual({
+      ...MODE,
       logLevel: 'debug', // From overrides
       c12: {
         dotenv: {
@@ -92,6 +96,7 @@ describe('Config loader', () => {
       }),
     );
     expect(config).toEqual({
+      ...MODE,
       logLevel: 'info',
       server: {
         port: 3000,
@@ -128,6 +133,7 @@ describe('Config loader', () => {
     );
     // defu merges loaded config with overrides, with overrides taking precedence
     expect(config).toEqual({
+      ...MODE,
       logLevel: 'debug', // From overrides
       server: {
         port: 3000,
@@ -158,7 +164,7 @@ describe('Config loader', () => {
     const config = await loadVercubeConfig(overrides);
 
     expect(mockSetupDotenv).toHaveBeenCalledWith(dotenvConfig);
-    expect(config).toEqual(overrides);
+    expect(config).toEqual({ ...MODE, ...overrides });
   });
 
   it('should not call setupDotenv when config has c12.dotenv but it is not an object', async () => {
@@ -180,6 +186,7 @@ describe('Config loader', () => {
     expect(mockSetupDotenv).not.toHaveBeenCalled();
     // defu merges loaded config with overrides, with overrides taking precedence
     expect(config).toEqual({
+      ...MODE,
       logLevel: 'debug', // From overrides
       c12: {
         dotenv: true, // From loaded config
@@ -202,7 +209,7 @@ describe('Config loader', () => {
     const config = await loadVercubeConfig(overrides);
 
     expect(mockSetupDotenv).not.toHaveBeenCalled();
-    expect(config).toEqual(overrides);
+    expect(config).toEqual({ ...MODE, ...overrides });
   });
 
   it('should not call setupDotenv when config is null', async () => {
@@ -215,7 +222,7 @@ describe('Config loader', () => {
     const config = await loadVercubeConfig(overrides);
 
     expect(mockSetupDotenv).not.toHaveBeenCalled();
-    expect(config).toEqual(overrides);
+    expect(config).toEqual({ ...MODE, ...overrides });
   });
 
   it('should merge config when both overrides and loaded config exist', async () => {
@@ -243,6 +250,7 @@ describe('Config loader', () => {
 
     // Should merge with overrides taking precedence
     expect(config).toEqual({
+      ...MODE,
       logLevel: 'debug', // From overrides
       server: {
         port: 8080, // From overrides
@@ -261,7 +269,7 @@ describe('Config loader', () => {
 
     const config = await loadVercubeConfig();
 
-    expect(config).toEqual({});
+    expect(config).toEqual(MODE);
   });
 
   it('should handle null config object', async () => {
@@ -271,6 +279,6 @@ describe('Config loader', () => {
 
     const config = await loadVercubeConfig();
 
-    expect(config).toEqual({});
+    expect(config).toEqual(MODE);
   });
 });

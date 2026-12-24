@@ -63,7 +63,6 @@ export async function loadVercubeConfig(
   options?: LoadVercubeConfigOptions,
 ): Promise<ConfigTypes.Config> {
   const cwd = options?.cwd ?? process.cwd();
-  // copied here, so the mode does not depend on what `.env` sets below
   const defaults: ConfigTypes.Config = { ...defaultConfig };
 
   // A configuration that was handed over stands in for the file. An explicit
@@ -102,7 +101,8 @@ export async function loadVercubeConfig(
     dotenv: overrides?.c12?.dotenv ?? true,
     rcFile: false,
     globalRc: false,
-    defaults,
+    // without the mode, which `.env` may still decide: undefined is left out of the merge
+    defaults: { ...defaults, dev: undefined, production: undefined },
     cwd,
     ...(options?.import ? { import: options.import } : {}),
   });
@@ -112,7 +112,10 @@ export async function loadVercubeConfig(
     await setupDotenv(config.config.c12.dotenv);
   }
 
-  let merged = defu(overrides ?? {}, config?.config ?? {}) as ConfigTypes.Config;
+  // `NODE_ENV` may come from the `.env` file, which has been read by now
+  const mode: ConfigTypes.Config = { dev: defaultConfig.dev, production: defaultConfig.production };
+
+  let merged = defu(overrides ?? {}, config?.config ?? {}, mode) as ConfigTypes.Config;
 
   const env: VercubePluginEnv = {
     cwd,

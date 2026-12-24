@@ -12,8 +12,8 @@ export const defaultConfig: ConfigTypes.Config = {
 
   /**
    * Production mode, on with `NODE_ENV=production`. Read when an application
-   * is created: a bundle for a platform that sets no `NODE_ENV` sets it
-   * itself, and its imports have run by then.
+   * is created, after its `.env` file: a bundle for a platform that sets no
+   * `NODE_ENV` sets it itself, and its imports have run by then.
    */
   get production(): boolean {
     return process.env.NODE_ENV === 'production';
