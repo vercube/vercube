@@ -268,6 +268,32 @@ describe('Project', () => {
       expect(compose).not.toContain('redis:6');
       expect(api.summary.services).toEqual(['redis']);
     });
+
+    it('should create docker-compose.yml, or use the compose file there is', () => {
+      const fresh = project();
+
+      fresh.addComposeService('redis', { image: 'redis:7-alpine' });
+      expect(read(fresh, 'docker-compose.yml')).toBe('services:\n  redis:\n    image: redis:7-alpine\n');
+
+      const api = project({ 'compose.yaml': 'services:\n  db:\n    image: postgres\n' });
+
+      api.addComposeService('redis', { image: 'redis:7-alpine' });
+      expect(read(api, 'compose.yaml')).toContain('  redis:\n    image: redis:7-alpine\n');
+      expect(existsSync(join(api.root, 'docker-compose.yml'))).toBe(false);
+    });
+
+    it('should leave a file it cannot edit alone, and say what to add', () => {
+      const source = 'services:\n  db:\n    ports: !reset []\n';
+      const api = project({ 'docker-compose.yml': source });
+
+      api.addComposeService('redis', { image: 'redis:7-alpine', ports: ['6379:6379'] });
+
+      expect(read(api, 'docker-compose.yml')).toBe(source);
+      expect(api.summary.services).toEqual([]);
+      expect(api.summary.notes).toEqual([
+        'Add this service to docker-compose.yml, which could not be edited: redis: {"image":"redis:7-alpine","ports":["6379:6379"]}',
+      ]);
+    });
   });
 
   describe('addPlugin', () => {

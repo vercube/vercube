@@ -127,7 +127,7 @@ export async function addModules(ids: string[], options: AddOptions): Promise<Re
   const summary = await applyRecipes(project, ids, recipes, answers);
 
   if (options.packageManager === 'pnpm' && summary.builds.length > 0) {
-    approveBuilds(project.root, summary.builds);
+    summary.notes.push(...approveBuilds(project.root, summary.builds));
   }
 
   // also when a run that failed or was interrupted already wrote the dependencies
