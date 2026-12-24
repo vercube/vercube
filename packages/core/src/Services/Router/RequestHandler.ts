@@ -965,7 +965,8 @@ export class RequestHandler {
    * Processes and merges response overrides from middlewares or actions
    *
    * This method handles different response formats:
-   * - If a full Response object is provided, it's used directly
+   * - If a full Response object is provided, it's used in place of the base one: a copy of it,
+   *   as what runs after this writes to it, unless it is the one the action was handed
    * - If ResponseInit is provided, it's merged with the base response
    *
    * @param {Response | ResponseInit} response - The response or response options to apply
@@ -977,7 +978,7 @@ export class RequestHandler {
     let fakeResponse = base ?? new FastResponse();
 
     if (response != null && response instanceof FastResponse) {
-      return response as Response;
+      return response === base ? base : toWritable(response as Response);
     } else if (response !== null) {
       const responseInit = response as ResponseInit;
 
@@ -1075,7 +1076,7 @@ function isRedirectOrCreated(status: number): boolean {
  *   (`REPRESENTATION_HEADERS`) apply to the target; false for responses the framework did not ask for,
  *   such as an error response, so a `@SetHeader('Content-Type', ...)` meant for the handler does not mislabel them.
  *   Those responses do not get `SUCCESS_ONLY_HEADERS` either
- * @returns {Response} The target with merged headers, or a copy of it when its headers are immutable
+ * @returns {Response} The target when there is nothing to add, its {@link toWritable} version with the headers otherwise
  */
 function mergeResponseHeaders(target: Response, source: Response, ownsBody: boolean = true): Response {
   // `Response.error()` is a network error - it has no headers to merge into.
@@ -1126,47 +1127,69 @@ function mergeResponseHeaders(target: Response, source: Response, ownsBody: bool
     return target;
   }
 
-  const apply = (response: Response): Response => {
+  const response = toWritable(target);
+  const { headers } = response;
+
+  try {
+    if (fetched) {
+      headers.delete('content-encoding');
+      headers.delete('content-length');
+    }
+
     for (const [key, value] of additions) {
-      response.headers.set(key, value);
+      headers.set(key, value);
     }
 
     for (const cookie of cookies) {
-      response.headers.append('set-cookie', cookie);
+      headers.append('set-cookie', cookie);
     }
+  } catch (error) {
+    // A 101 is not copied, and some runtimes make its headers immutable. The
+    // first write throws, so nothing was applied - anything else is a real error.
+    if (target.status !== 101 || !(error instanceof TypeError)) {
+      throw error;
+    }
+  }
 
+  return response;
+}
+
+/**
+ * A version of a response the application returned that headers may be written to.
+ *
+ * The response itself belongs to the application, which may send it again. One
+ * without a body can be sent any number of times, so keeping it in a constant is
+ * normal, and a header written to it would reach every later request: the
+ * session cookie of one user would be handed to the next. The headers of a
+ * response from `fetch()` or `Response.redirect()` cannot be written to at all.
+ *
+ * Two responses are returned as they are:
+ * - a 101, which is made for one request and would lose its socket in a copy
+ * - on Node, a `FastResponse` with a body: it empties itself when it is sent, so
+ *   it never reaches a second request, and a copy would lose its `Content-Length`
+ *
+ * The body is handed over to the copy, not duplicated.
+ *
+ * @param {Response} response - The response the application returned
+ * @returns {Response} A response whose headers belong to this request alone
+ */
+function toWritable(response: Response): Response {
+  if (response.status < 200 || (response.body !== null && '_toNodeResponse' in response)) {
     return response;
-  };
-
-  // Headers of a fetched response are always immutable, so only try to write
-  // to the others.
-  if (!fetched) {
-    try {
-      return apply(target);
-    } catch (error) {
-      // Immutable headers (e.g. `Response.redirect()`) throw a TypeError on the
-      // first write, so nothing was applied yet - anything else is a real error.
-      if (!(error instanceof TypeError)) {
-        throw error;
-      }
-    }
   }
 
-  // Re-wrap the same body in a new response, whose headers are writable.
-  const headers = new Headers(target.headers);
-
-  if (fetched) {
-    headers.delete('content-encoding');
-    headers.delete('content-length');
+  // The class used on Node spreads its init, which finds no fields on a `Response`.
+  if ('_toNodeResponse' in FastResponse.prototype) {
+    return new FastResponse(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: new Headers(response.headers),
+    });
   }
 
-  return apply(
-    new FastResponse(target.body, {
-      status: target.status,
-      statusText: target.statusText,
-      headers,
-    }),
-  );
+  // Elsewhere the response is its own init: on Cloudflare it carries more than
+  // the standard names, such as `encodeBody`, and only this keeps them.
+  return new FastResponse(response.body, response);
 }
 
 /**
