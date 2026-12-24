@@ -89,6 +89,47 @@ function build(securityHeaders: ConfigTypes.Config['securityHeaders'], extra: Pa
   });
 }
 
+/** An application with one route, `GET /route`, that declares `@SecurityHeaders()` with the options. */
+function buildRoute(
+  securityHeaders: ConfigTypes.Config['securityHeaders'],
+  options: ConfigTypes.SecurityHeadersOptions | false,
+  handler: () => unknown = () => ({ ok: true }),
+  extra: Partial<ConfigTypes.Config> = {},
+): Promise<App> {
+  @Controller('/route')
+  class RouteController {
+    @Get('/')
+    @SecurityHeaders(options)
+    public get(): unknown {
+      return handler();
+    }
+  }
+
+  return createApp({
+    cfg: { requestLogging: false, logLevel: 'silent' as never, securityHeaders, server: { static: { dirs: [] } }, ...extra },
+    configFile: false,
+    setup: (app) => app.container.bind(RouteController),
+  });
+}
+
+/** A header of the answer to `GET /route` over HTTPS. */
+async function routeHeader(app: App, name: string): Promise<string | null> {
+  return (await call(app, '/route', {}, 'https://localhost')).headers.get(name);
+}
+
+/**
+ * The response of a WebSocket upgrade as Deno and Cloudflare hand it over:
+ * status 101 and headers that cannot be written to. `new Response()` refuses
+ * the status on Node.
+ */
+function upgradeResponse(): Response {
+  const response = Response.redirect('https://example.com/', 302);
+
+  Object.defineProperty(response, 'status', { value: 101 });
+
+  return response;
+}
+
 function call(app: App, path: string, init: RequestInit = {}, base = 'http://localhost'): Promise<Response> {
   return app.fetch(new Request(`${base}${path}`, init));
 }
@@ -154,6 +195,13 @@ describe('Security headers', () => {
       expect(response.status).toBe(302);
       expect(response.headers.get('location')).toBe('https://example.com/elsewhere');
       expect(picked(response)).toEqual(DEFAULTS);
+    });
+
+    it('should hand a WebSocket upgrade over untouched', async () => {
+      const upgrade = upgradeResponse();
+      const app = await buildRoute(true, {}, () => upgrade, { cors: { origin: 'https://app.example.com' } });
+
+      expect(await call(app, '/route')).toBe(upgrade);
     });
 
     it('should work together with CORS and compression', async () => {
@@ -257,6 +305,20 @@ describe('Security headers', () => {
       expect((await call(app, '/api/items')).headers.get('content-security-policy')).toBeNull();
     });
 
+    it('should take the directives of a Content-Security-Policy in camel case', async () => {
+      const app = await build({ contentSecurityPolicy: { defaultSrc: "'self'", 'img-src': '*', upgradeInsecureRequests: true } });
+
+      expect((await call(app, '/api/items')).headers.get('content-security-policy')).toBe(
+        "default-src 'self'; img-src *; upgrade-insecure-requests",
+      );
+    });
+
+    it('should refuse an empty Content-Security-Policy, which an unset variable leaves behind', async () => {
+      await expect(build({ contentSecurityPolicy: '' })).rejects.toThrow(
+        '`securityHeaders` in the configuration gives content-security-policy a value that cannot be sent: ""',
+      );
+    });
+
     it('should refuse a value a header cannot carry when the application starts', async () => {
       await expect(build({ contentSecurityPolicy: "default-src 'self';\nscript-src 'none'" })).rejects.toMatchObject({
         code: 'VERCUBE_CORE_SECURITY_HEADER_INVALID',
@@ -292,6 +354,55 @@ describe('Security headers', () => {
       expect(picked(await call(app, '/strict/on'))).toEqual(DEFAULTS);
       expect(picked(await call(app, '/strict/off'))).toEqual(NONE);
       expect(picked(await call(app, '/api/items'))).toEqual(NONE);
+    });
+
+    it('should keep the fields of `strictTransportSecurity` a route does not name', async () => {
+      const app = await buildRoute(
+        { strictTransportSecurity: { includeSubDomains: false } },
+        { strictTransportSecurity: { maxAge: 3600 } },
+      );
+
+      expect(await routeHeader(app, 'strict-transport-security')).toBe('max-age=3600');
+    });
+
+    it('should keep the directives a route does not name, and drop those it sets to false', async () => {
+      const app = await buildRoute(
+        { contentSecurityPolicy: { 'default-src': "'none'", 'img-src': "'self'", 'frame-ancestors': "'none'" } },
+        { contentSecurityPolicy: { frameAncestors: 'https://example.com', 'img-src': false } },
+      );
+
+      expect(await routeHeader(app, 'content-security-policy')).toBe("default-src 'none'; frame-ancestors https://example.com");
+    });
+
+    it('should replace a policy written as text whole', async () => {
+      const app = await buildRoute(
+        { contentSecurityPolicy: "default-src 'none'" },
+        { contentSecurityPolicy: { 'frame-ancestors': "'self'" } },
+      );
+
+      expect(await routeHeader(app, 'content-security-policy')).toBe("frame-ancestors 'self'");
+    });
+
+    it('should take an undefined option from the application', async () => {
+      const app = await buildRoute(
+        { contentSecurityPolicy: "default-src 'none'", strictTransportSecurity: { maxAge: 60 } },
+        { contentSecurityPolicy: undefined, strictTransportSecurity: { maxAge: undefined, includeSubDomains: false } },
+      );
+
+      expect(await routeHeader(app, 'content-security-policy')).toBe("default-src 'none'");
+      expect(await routeHeader(app, 'strict-transport-security')).toBe('max-age=60');
+    });
+
+    it('should send Strict-Transport-Security for a route alone only when the route names it', async () => {
+      const silent = await buildRoute(undefined, { crossOriginResourcePolicy: 'cross-origin' });
+
+      expect(await routeHeader(silent, 'cross-origin-resource-policy')).toBe('cross-origin');
+      expect(await routeHeader(silent, 'strict-transport-security')).toBeNull();
+
+      const asked = await buildRoute(undefined, { strictTransportSecurity: { maxAge: 60 } });
+
+      expect(await routeHeader(asked, 'strict-transport-security')).toBe('max-age=60; includeSubDomains');
+      expect(await routeHeader(await buildRoute(true, {}), 'strict-transport-security')).toBe(HSTS);
     });
 
     it('should refuse the options of a route when the route is registered, and name it', async () => {

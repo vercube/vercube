@@ -12,7 +12,9 @@ const KEY = 'securityHeaders';
  * `@SecurityHeaders(false)` sends the responses without them.
  * `@SecurityHeaders({ ... })` lays its options over those of the setting, so a
  * route only names what differs. `@SecurityHeaders()` on its own turns the
- * defaults on for a route of an application that has the setting off.
+ * defaults on for a route of an application that has the setting off, except
+ * `Strict-Transport-Security`: it covers the whole host, so such a route has
+ * to name it.
  *
  * On a method it replaces what the controller declares.
  *

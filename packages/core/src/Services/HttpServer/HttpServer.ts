@@ -314,6 +314,7 @@ export class HttpServer {
     const compressor = this.fCompressor;
     const cors = this.fCors;
     const securityHeaders = this.fSecurityHeaders;
+    let routeSecurityHeaders: ConfigTypes.SecurityHeadersOptions | false | undefined;
 
     try {
       const pathname = getRequestPathname(request);
@@ -321,7 +322,8 @@ export class HttpServer {
 
       if (route) {
         const routeCors = route.data.cors;
-        const routeSecurityHeaders = route.data.securityHeaders;
+        routeSecurityHeaders = route.data.securityHeaders;
+
         let response = this.gRequestHandler.handleRequest(request, route);
 
         if (compressor !== null && route.data.compression !== false) {
@@ -370,7 +372,11 @@ export class HttpServer {
         response = cors.apply(request, response);
       }
 
-      return securityHeaders === null ? response : securityHeaders.apply(request, response);
+      if (securityHeaders !== null || routeSecurityHeaders) {
+        response = (securityHeaders ?? this.routeSecurityHeaders).apply(request, response, routeSecurityHeaders);
+      }
+
+      return response;
     }
   }
 

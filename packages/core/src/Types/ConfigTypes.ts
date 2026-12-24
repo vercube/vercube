@@ -304,7 +304,9 @@ export namespace ConfigTypes {
     /**
      * `Strict-Transport-Security`: the browser uses HTTPS for the host from
      * now on. Sent only to a request that came over HTTPS, directly or
-     * through a proxy that says so in `X-Forwarded-Proto`.
+     * through a proxy that says so in `X-Forwarded-Proto`. It covers the whole
+     * host, so `@SecurityHeaders()` on a route of an application that has the
+     * setting off sends it only when it names this option.
      *
      * @default { maxAge: 15552000, includeSubDomains: true }
      */
@@ -314,7 +316,12 @@ export namespace ConfigTypes {
           maxAge?: number;
           /** Whether it covers every subdomain. @default true */
           includeSubDomains?: boolean;
-          /** Asks for the browsers' preload list; read hstspreload.org first. @default false */
+          /**
+           * Asks for the browsers' preload list; read hstspreload.org first.
+           * The list wants a `maxAge` of at least 31536000 and `includeSubDomains`.
+           *
+           * @default false
+           */
           preload?: boolean;
         }
       | false;
@@ -323,6 +330,7 @@ export namespace ConfigTypes {
      * `Content-Security-Policy`, as the header text or by directive:
      * `{ 'default-src': ["'none'"], 'frame-ancestors': "'none'" }`. A directive
      * set to `true` is sent without sources, one set to `false` is left out.
+     * `defaultSrc` is taken for `default-src`.
      * Not sent by default: a policy has to fit what the application serves.
      *
      * @default false

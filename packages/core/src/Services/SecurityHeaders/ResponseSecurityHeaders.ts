@@ -101,7 +101,7 @@ export class ResponseSecurityHeaders {
     let plan = this.fRoutes.get(route);
 
     if (plan === undefined) {
-      plan = compile({ ...this.fBaseOptions, ...route }, '`@SecurityHeaders()`');
+      plan = compile(layer(this.fBaseOptions, route), '`@SecurityHeaders()`');
       this.fRoutes.set(route, plan);
     }
 
@@ -125,14 +125,93 @@ export function checkRouteSecurityHeaders(
   route: ConfigTypes.SecurityHeadersOptions,
   where: string,
 ): void {
-  compile({ ...(typeof setting === 'object' ? setting : undefined), ...route }, where);
+  compile(layer(setting ? (setting === true ? {} : setting) : null, route), where);
+}
+
+/**
+ * Lays the options of a route over those of the application.
+ *
+ * An option the route leaves `undefined` is the application's, and so is a
+ * field of `strictTransportSecurity` or a directive of a
+ * `contentSecurityPolicy` the route does not name: a route that changes one of
+ * them must not loosen the others without saying so. A policy written as text
+ * cannot be taken apart, so it is replaced whole.
+ *
+ * A browser applies `Strict-Transport-Security` to the host and not to the
+ * route that sent it. While the setting is off, a route therefore sends it
+ * only when it asks for it by name.
+ *
+ * @param {ConfigTypes.SecurityHeadersOptions | null} base - The options of the application, null when the setting is off
+ * @param {ConfigTypes.SecurityHeadersOptions} route - What the route declared
+ * @returns {ConfigTypes.SecurityHeadersOptions} The options of the route
+ */
+function layer(
+  base: ConfigTypes.SecurityHeadersOptions | null,
+  route: ConfigTypes.SecurityHeadersOptions,
+): ConfigTypes.SecurityHeadersOptions {
+  const options: ConfigTypes.SecurityHeadersOptions = {
+    ...(base ?? { strictTransportSecurity: false }),
+    ...defined(route),
+  };
+
+  if (isRecord(base?.strictTransportSecurity) && isRecord(route.strictTransportSecurity)) {
+    options.strictTransportSecurity = { ...base.strictTransportSecurity, ...defined(route.strictTransportSecurity) };
+  }
+
+  if (isRecord(base?.contentSecurityPolicy) && isRecord(route.contentSecurityPolicy)) {
+    options.contentSecurityPolicy = {
+      ...directivesOf(base.contentSecurityPolicy),
+      ...defined(directivesOf(route.contentSecurityPolicy)),
+    };
+  }
+
+  return options;
+}
+
+/**
+ * Whether an option was written as an object.
+ *
+ * @param {T} value - The option
+ * @returns {boolean} True for an object
+ */
+function isRecord<T>(value: T): value is Extract<T, object> {
+  return typeof value === 'object' && value !== null;
+}
+
+/**
+ * An object without its `undefined` entries, which would hide the entries it
+ * is laid over.
+ *
+ * @param {T} value - The object
+ * @returns {Partial<T>} A copy without them
+ */
+function defined<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as Partial<T>;
+}
+
+/**
+ * The directives of a policy under the names a browser knows. It ignores a
+ * directive it does not know, so `defaultSrc` would leave the page without the
+ * protection it asks for.
+ *
+ * @param {Record<string, T>} policy - The policy by directive, `default-src` or `defaultSrc`
+ * @returns {Record<string, T>} The policy by directive, `default-src`
+ */
+function directivesOf<T>(policy: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(
+    Object.entries(policy).map(([name, sources]) => [
+      name.replaceAll(/[A-Z]/g, (letter, index: number) => `${index > 0 ? '-' : ''}${letter.toLowerCase()}`),
+      sources,
+    ]),
+  );
 }
 
 /**
  * Whether a request reached the application, or the proxy in front of it,
- * over HTTPS. A browser ignores `Strict-Transport-Security` on a plain HTTP
- * response, so taking the word of `X-Forwarded-Proto` here cannot be abused:
- * a client that forges it only changes the response it gets itself.
+ * over HTTPS. The word of `X-Forwarded-Proto` is taken without a check: a
+ * browser ignores `Strict-Transport-Security` on a plain HTTP response, so a
+ * client that forges it gains nothing. A cache in front of the application
+ * has to keep the answers over HTTP and HTTPS apart, as it does by default.
  *
  * @param {Request} request - The request
  * @returns {boolean} True for HTTPS
@@ -156,8 +235,10 @@ function isSecure(request: Request): boolean {
  * @returns {Response} The same response, or a copy when its headers cannot be written to
  */
 function decorate(request: Request, response: Response, plan: Plan): Response {
-  // `Response.error()` has status 0 and no headers to add to
-  if (response.status === 0) {
+  // `Response.error()` has status 0 and no headers to add to. A 101 hands the
+  // connection over to a WebSocket: a copy of it cannot be made, and would
+  // lose the socket.
+  if (response.status < 200) {
     return response;
   }
 
@@ -235,7 +316,8 @@ function compile(options: ConfigTypes.SecurityHeadersOptions, where: string): Pl
  * @returns {string | false} The header value, false to send none
  */
 function contentSecurityPolicy(policy: ConfigTypes.SecurityHeadersOptions['contentSecurityPolicy']): string | false {
-  if (!policy) {
+  // an empty text is a mistake, such as an unset variable, and is refused later
+  if (policy === undefined || policy === false) {
     return false;
   }
 
@@ -245,7 +327,7 @@ function contentSecurityPolicy(policy: ConfigTypes.SecurityHeadersOptions['conte
 
   const directives: string[] = [];
 
-  for (const [directive, sources] of Object.entries(policy)) {
+  for (const [directive, sources] of Object.entries(directivesOf(policy))) {
     if (sources === false || sources === undefined) {
       continue;
     }
