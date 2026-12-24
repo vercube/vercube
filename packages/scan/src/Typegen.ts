@@ -49,7 +49,9 @@ const CORE_ERRORS = new Set([
   'NotAcceptableError',
   'PayloadTooLargeError',
   'UnsupportedMediaTypeError',
+  'TooManyRequestsError',
   'InternalServerError',
+  'ServiceUnavailableError',
 ]);
 
 /** What an error the generator cannot import is typed as. `RouteDef` adds the `status`. */

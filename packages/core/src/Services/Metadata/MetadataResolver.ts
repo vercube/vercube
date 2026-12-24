@@ -27,9 +27,10 @@ const ASYNC_ARG_TYPES: ReadonlySet<string> = new Set(['body', 'multipart-form-da
 
 /**
  * Argument types whose value is a credential. A validation issue of one of
- * them is reported with its message and path only: validators may attach the
- * rejected input to an issue, which would send the value back in the 400
- * response and into the error log.
+ * them is reported by its place only: a validator may write the rejected input
+ * into the message (Valibot, ArkType), into the segments of the path (Valibot)
+ * or next to them, which would send the value back in the 400 response and
+ * into the error log.
  */
 const SECRET_ARG_TYPES: ReadonlySet<string> = new Set(['cookie', 'cookies']);
 
@@ -37,10 +38,23 @@ const SECRET_ARG_TYPES: ReadonlySet<string> = new Set(['cookie', 'cookies']);
  * Reduces validation issues to what is safe to report for a secret value.
  *
  * @param {ReadonlyArray<StandardSchemaV1.Issue>} issues - The issues the validator reported.
- * @returns {StandardSchemaV1.Issue[]} The same issues, message and path only.
+ * @returns {StandardSchemaV1.Issue[]} One issue for each, with a fixed message and the keys of its path.
  */
 function withoutInput(issues: ReadonlyArray<StandardSchemaV1.Issue>): StandardSchemaV1.Issue[] {
-  return issues.map((issue) => ({ message: issue.message, ...(issue.path ? { path: issue.path } : {}) }));
+  return issues.map((issue) => ({
+    message: 'Invalid value',
+    ...(issue.path ? { path: issue.path.map((segment) => (typeof segment === 'object' ? segment.key : segment)) } : {}),
+  }));
+}
+
+/**
+ * Whether a validator answered with something to wait for.
+ *
+ * @param {object | undefined} result - What it returned
+ * @returns {boolean} True for a promise or any other thenable
+ */
+function isThenable(result: object | undefined): result is PromiseLike<ValidationTypes.Result> {
+  return typeof (result as { then?: unknown } | undefined)?.then === 'function';
 }
 
 /**
@@ -133,7 +147,8 @@ export class MetadataResolver {
     const validate = (value: unknown): unknown => {
       const result = validator(schema, value);
 
-      return result instanceof Promise ? result.then((settled) => unwrap(settled, value)) : unwrap(result, value);
+      // wrapped, as the pipeline only waits for native promises
+      return isThenable(result) ? Promise.resolve(result).then((settled) => unwrap(settled, value)) : unwrap(result, value);
     };
 
     return (event) => {

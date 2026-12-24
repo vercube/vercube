@@ -16,12 +16,24 @@ import {
 } from '../../../src';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 
-/** A schema that reports the rejected value in its issue, as some validators do. */
+/**
+ * A schema that reports the rejected value everywhere validators do: in the
+ * message (Valibot, ArkType), in a segment of the path (Valibot) and next to
+ * them.
+ */
 const leaky: StandardSchemaV1<string> = {
   '~standard': {
     version: 1,
     vendor: 'test',
-    validate: (value) => ({ issues: [{ message: 'bad', path: ['x'], input: value } as StandardSchemaV1.Issue] }),
+    validate: (value) => ({
+      issues: [
+        {
+          message: `Invalid format: expected a UUID but received "${String(value)}"`,
+          path: [{ key: 'x', input: { x: value }, value }, 0],
+          input: value,
+        } as StandardSchemaV1.Issue,
+      ],
+    }),
   },
 };
 
@@ -41,6 +53,11 @@ class CookieController {
   @Get('/optional')
   public optional(@Cookie('page', { validationSchema: z.coerce.number().optional() }) page?: number) {
     return { page: page ?? null };
+  }
+
+  @Get('/defaulted')
+  public defaulted(@Cookie('theme', { validationSchema: z.enum(['light', 'dark']).default('light') }) theme: string) {
+    return { theme };
   }
 
   @Get('/middleware')
@@ -176,8 +193,15 @@ describe('Cookie decorators', () => {
     const body = await response.text();
 
     expect(response.status).toBe(400);
-    expect(body).toContain('bad');
+    expect(JSON.parse(body).errors).toEqual([{ message: 'Invalid value', path: ['x', 0] }]);
     expect(body).not.toContain('SECRET-TOKEN');
+  });
+
+  it('gives a schema with a default the last word on a missing cookie', async () => {
+    const app = await createCookieApp();
+
+    expect(await (await app.fetch(request('/defaulted'))).json()).toEqual({ theme: 'light' });
+    expect(await (await app.fetch(request('/defaulted', 'theme=dark'))).json()).toEqual({ theme: 'dark' });
   });
 
   it('lets an optional schema accept a missing cookie', async () => {
