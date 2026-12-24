@@ -1,6 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { exportStatic, formatStaticReport, selectStaticRoutes, StaticExportError, staticFileFor } from '../../src/Static/Export';
 import type { StaticRoute } from '../../src/Static/Export';
@@ -173,9 +183,84 @@ describe('exportStatic()', () => {
       publicDirs: [assets, join(root, 'nope')],
     });
 
-    expect(read('img/logo.svg')).toBe('<svg/>');
-    expect(read('index.html')).toBe('<div id="app"></div>');
+    // two are configured, so the server has them at their own names too
+    expect(read('public/img/logo.svg')).toBe('<svg/>');
+    expect(read('public/index.html')).toBe('<div id="app"></div>');
     expect(report.copied).toEqual([assets]);
+  });
+
+  it('gives the files of several directories the URLs the server has them at', async () => {
+    for (const dir of ['public', 'assets', 'static/img']) {
+      mkdirSync(join(root, dir), { recursive: true });
+      writeFileSync(join(root, dir, 'a.txt'), dir);
+    }
+
+    // `public` twice, as the default merged into the configuration leaves it
+    const options = { root, fetch: async () => json({}), directory, routes: [] };
+    const several = await exportStatic({ ...options, publicDirs: ['assets', 'public', 'static/img', 'public'] });
+
+    expect(read('assets/a.txt')).toBe('assets');
+    expect(read('public/a.txt')).toBe('public');
+    expect(read('static/img/a.txt')).toBe('static/img');
+    expect(existsSync(join(directory, 'a.txt'))).toBe(false);
+    expect(several.copied).toHaveLength(3);
+
+    const single = await exportStatic({ ...options, publicDirs: ['public', 'public'] });
+
+    expect(read('a.txt')).toBe('public');
+    expect(single.copied).toHaveLength(1);
+  });
+
+  it('writes no directory from outside the project next to the output', async () => {
+    const shared = mkdtempSync(join(tmpdir(), 'vercube-shared-'));
+    const name = relative(root, shared);
+
+    writeFileSync(join(shared, 'a.txt'), 'shared');
+    mkdirSync(join(root, 'public'), { recursive: true });
+
+    try {
+      const options = { root, fetch: async () => json({}), directory, routes: [] };
+      const several = await exportStatic({ ...options, publicDirs: [name, 'public'] });
+
+      expect(several.copied).toEqual([join(root, 'public')]);
+      expect(several.skipped).toEqual([{ route: name, reason: expect.stringContaining('outside the project') }]);
+      expect(existsSync(join(directory, name))).toBe(false);
+
+      // the only one is the root of the site, wherever it is
+      await exportStatic({ ...options, publicDirs: [name] });
+      expect(read('a.txt')).toBe('shared');
+    } finally {
+      rmSync(shared, { recursive: true, force: true });
+    }
+  });
+
+  it('follows links like the server does, and never writes through one', async () => {
+    const outside = join(root, 'shared');
+
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'secret.txt'), 'shared');
+    mkdirSync(join(root, 'public/img'), { recursive: true });
+    writeFileSync(join(root, 'public/img/logo.svg'), '<svg/>');
+    symlinkSync(outside, join(root, 'public/media'));
+    symlinkSync(join(root, 'public/img'), join(root, 'public/icons'));
+    symlinkSync(join(root, 'public'), join(root, 'public/img/loop'));
+    symlinkSync(join(root, 'gone'), join(root, 'public/dangling'));
+
+    const report = await exportStatic({
+      root,
+      fetch: async () => json({ ok: true }),
+      directory,
+      publicDirs: ['public'],
+      routes: [route('GET', '/media/list')],
+    });
+
+    expect(readdirSync(outside)).toEqual(['secret.txt']);
+    expect(read('media/list')).toBe('{"ok":true}');
+    expect(lstatSync(join(directory, 'media')).isSymbolicLink()).toBe(false);
+    expect(existsSync(join(directory, 'media/secret.txt'))).toBe(false);
+    expect(read('icons/logo.svg')).toBe('<svg/>');
+    expect(lstatSync(join(directory, 'icons')).isSymbolicLink()).toBe(false);
+    expect(report.skipped.map((skip) => skip.route).toSorted()).toEqual(['/dangling', '/icons/loop', '/img/loop', '/media']);
   });
 
   it('starts from an empty directory', async () => {
@@ -256,6 +341,44 @@ describe('exportStatic()', () => {
     // the source was told to stop, so nothing keeps the build from exiting
     expect(cancelled).toBe(true);
     expect(existsSync(join(directory, 'ticks'))).toBe(false);
+  });
+
+  it('gives up on a handler that does not answer, and aborts its request', async () => {
+    const aborted = vi.fn();
+    const cancelled = vi.fn();
+
+    const report = await exportStatic({
+      root,
+      fetch: (request) => {
+        const { pathname } = new URL(request.url);
+
+        if (pathname === '/throws') {
+          throw new Error('at once');
+        }
+
+        if (pathname === '/late') {
+          return new Promise((settle) => {
+            setTimeout(() => settle(new Response(new ReadableStream({ cancel: cancelled }))), 90);
+          });
+        }
+
+        return pathname === '/poll' ? new Promise(() => request.signal.addEventListener('abort', aborted)) : json({ ok: true });
+      },
+      directory,
+      routes: [route('GET', '/poll'), route('GET', '/late'), route('GET', '/throws'), route('GET', '/ok')],
+      timeout: 60,
+    });
+
+    const reason = 'did not answer within 0.06s: a request that waits for something needs a server';
+
+    expect(report.skipped).toEqual([
+      { route: 'GET /poll', reason },
+      { route: 'GET /late', reason },
+      { route: 'GET /throws', reason: 'the request failed: at once' },
+    ]);
+    expect(report.written.map((file) => file.file)).toEqual(['ok']);
+    expect(aborted).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(cancelled).toHaveBeenCalledTimes(1));
   });
 
   it('refuses an output directory it must not empty', async () => {

@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { CliErrors } from '../Errors/Catalog';
 
@@ -54,13 +54,18 @@ export interface StaticExportOptions {
   root?: string;
   /** Directories the output must not be, contain or be inside of, such as `src` and the build output. */
   protect?: string[];
-  /** Directories copied into the output before anything is rendered, such as `public`. */
+  /**
+   * Directories copied into the output before anything is rendered, such as
+   * `public`, from the root of the project. Their files get the URLs the server
+   * has them at: a single directory is the root of the site, and each of
+   * several is served under its own name.
+   */
   publicDirs?: string[];
   /** Paths to render besides the routes that need no input, such as `/users/1` for `/users/:id`. */
   paths?: string[];
   /** The origin requests are made against. Only its host can show up in a response. */
   origin?: string;
-  /** Milliseconds a path may take to answer in full, 30000 by default. A stream that never ends is given up on. */
+  /** Milliseconds a path may take to answer in full, 30000 by default. A handler or a stream that never ends is given up on. */
   timeout?: number;
   /** Writes `.nojekyll` and a `404.html`, which GitHub Pages looks for. */
   githubPages?: boolean;
@@ -182,18 +187,32 @@ export async function exportStatic(options: StaticExportOptions): Promise<Static
   const directory = resolve(options.directory);
   const origin = options.origin ?? 'http://localhost';
   const timeout = options.timeout ?? 30_000;
+  const root = resolve(options.root ?? process.cwd());
+  // the default `public` is merged into the directories of the project, so one can be named twice
+  const publicDirs = [...new Set((options.publicDirs ?? []).map((dir) => resolve(root, dir)))];
   const selected = selectStaticRoutes(options.routes);
   const report: StaticReport = { directory, written: [], skipped: [...selected.skipped], copied: [] };
 
-  assertOutput(directory, resolve(options.root ?? process.cwd()), [...(options.protect ?? []), ...(options.publicDirs ?? [])]);
+  assertOutput(directory, root, [...(options.protect ?? []), ...publicDirs]);
 
   rmSync(directory, { recursive: true, force: true });
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, MARKER), 'Written by `vercube build --target`. The directory is emptied on every export.\n');
 
-  for (const source of options.publicDirs ?? []) {
+  for (const source of publicDirs) {
     if (existsSync(source) && statSync(source).isDirectory()) {
-      cpSync(source, directory, { recursive: true });
+      const name = publicDirs.length > 1 ? relative(root, source) : '';
+
+      if (!isInside(root, source) && name !== '') {
+        // its name would lead out of the output directory as well
+        report.skipped.push({
+          route: name.split(sep).join('/'),
+          reason: 'one of several public directories, and outside the project: no URL leads to it on the server either',
+        });
+        continue;
+      }
+
+      report.skipped.push(...copyPublic(source, join(directory, name)).map((file) => skippedLink(join(name, file))));
       report.copied.push(source);
     }
   }
@@ -211,15 +230,26 @@ export async function exportStatic(options: StaticExportOptions): Promise<Static
   for (const path of paths) {
     // resolved the way a server would, so `/a/../b` is `/b` before it names a file
     const url = new URL(path, origin);
+    const deadline = Date.now() + timeout;
     let response: Response;
     let body: Uint8Array = EMPTY;
 
     try {
-      response = await options.fetch(new Request(url));
+      const answer = await answerWithin(options.fetch, url, timeout);
+
+      if (answer === TIMED_OUT) {
+        report.skipped.push({
+          route: `GET ${path}`,
+          reason: `did not answer within ${timeout / 1000}s: a request that waits for something needs a server`,
+        });
+        continue;
+      }
+
+      response = answer;
 
       if (response.status === 200) {
         // the whole body: a stream is only a file once it has ended
-        const read = await readBody(response, timeout);
+        const read = await readBody(response, Math.max(0, deadline - Date.now()));
 
         if (read === TIMED_OUT) {
           report.skipped.push({
@@ -294,8 +324,97 @@ export async function exportStatic(options: StaticExportOptions): Promise<Static
 /** The body of an answer that has none. */
 const EMPTY = new Uint8Array(0);
 
-/** What {@link readBody} resolves to when the time is up. */
+/** What {@link answerWithin} and {@link readBody} resolve to when the time is up. */
 const TIMED_OUT: unique symbol = Symbol('timed out');
+
+/**
+ * Asks for a path, for a limited time. When it is up the request is aborted, so
+ * a handler that listens to its signal stops.
+ *
+ * @param {StaticExportOptions['fetch']} fetch - Answers the request
+ * @param {URL} url - The path to ask for
+ * @param {number} ms - How long the answer may take
+ * @returns {Promise<Response | typeof TIMED_OUT>} The response, or `TIMED_OUT`
+ */
+async function answerWithin(fetch: StaticExportOptions['fetch'], url: URL, ms: number): Promise<Response | typeof TIMED_OUT> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const expired = new Promise<typeof TIMED_OUT>((settle) => {
+    timer = setTimeout(() => {
+      settle(TIMED_OUT);
+      controller.abort();
+    }, ms);
+  });
+
+  try {
+    // called in here, so a handler that throws at once rejects like any other
+    const answer = (async () => fetch(new Request(url, { signal: controller.signal })))();
+
+    // an answer that comes after all is dropped with its body, and a failure is not reported twice
+    answer.then((late) => (controller.signal.aborted ? late.body?.cancel() : undefined)).catch(() => {});
+
+    return await Promise.race([answer, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Copies a public directory the way the server reads it: a link is followed to
+ * the file it names, and one that leaves the directory is left out. The copy
+ * holds no links, so nothing written into it later can end up elsewhere.
+ *
+ * @param {string} source - The directory
+ * @param {string} target - Where its files go
+ * @returns {string[]} The links left out, relative to the directory
+ */
+function copyPublic(source: string, target: string): string[] {
+  const root = realpathSync(source);
+  const skipped: string[] = [];
+
+  const copy = (path: string, parents: string[]): void => {
+    for (const name of readdirSync(join(source, path))) {
+      const file = join(path, name);
+      let real: string;
+
+      try {
+        real = realpathSync(join(source, file));
+      } catch {
+        // the link names nothing
+        skipped.push(file);
+        continue;
+      }
+
+      if (!real.startsWith(root + sep) || parents.includes(real)) {
+        skipped.push(file);
+      } else if (statSync(real).isDirectory()) {
+        copy(file, [...parents, real]);
+      } else {
+        mkdirSync(dirname(join(target, file)), { recursive: true });
+        copyFileSync(real, join(target, file));
+      }
+    }
+  };
+
+  mkdirSync(target, { recursive: true });
+  copy('', [root]);
+
+  return skipped;
+}
+
+/**
+ * How a link that was not copied is reported.
+ *
+ * @param {string} file - The link, relative to the output directory
+ * @returns {StaticSkip} The entry of the report
+ */
+function skippedLink(file: string): StaticSkip {
+  return {
+    route: `/${file.split(sep).join('/')}`,
+    reason: 'the link leaves its public directory or leads nowhere, and the server does not serve it either',
+  };
+}
 
 /**
  * Reads the body of a response to its end, for a limited time. A body that is
@@ -386,13 +505,7 @@ function decodeSegment(segment: string): string {
  * @throws {StaticExportError} When the directory is not safe to empty
  */
 function assertOutput(directory: string, root: string, reserved: string[]): void {
-  const inside = (parent: string, child: string): boolean => {
-    const path = relative(parent, child);
-
-    return path === '' || (!path.startsWith('..') && !path.startsWith(sep) && !/^[a-zA-Z]:/.test(path));
-  };
-
-  if (directory === root || !inside(root, directory)) {
+  if (directory === root || !isInside(root, directory)) {
     throw CliErrors.STATIC_OUTPUT_OUTSIDE_PROJECT({ directory });
   }
 
@@ -402,7 +515,7 @@ function assertOutput(directory: string, root: string, reserved: string[]): void
     join(root, '.git'),
     ...reserved.map((path) => resolve(path)),
   ]) {
-    if (inside(other, directory) || inside(directory, other)) {
+    if (isInside(other, directory) || isInside(directory, other)) {
       throw CliErrors.STATIC_OUTPUT_OVERLAPS({ directory, other });
     }
   }
@@ -410,6 +523,19 @@ function assertOutput(directory: string, root: string, reserved: string[]): void
   if (existsSync(directory) && !existsSync(join(directory, MARKER)) && readdirSync(directory).length > 0) {
     throw CliErrors.STATIC_OUTPUT_NOT_EMPTY({ directory });
   }
+}
+
+/**
+ * Whether a path is a directory or lies in it.
+ *
+ * @param {string} parent - The directory
+ * @param {string} child - The path
+ * @returns {boolean} True when it does
+ */
+function isInside(parent: string, child: string): boolean {
+  const path = relative(parent, child);
+
+  return path === '' || (!path.startsWith('..') && !path.startsWith(sep) && !/^[a-zA-Z]:/.test(path));
 }
 
 /**

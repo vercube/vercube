@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { builtinModules } from 'node:module';
 import { defu } from 'defu';
 import { resolve } from 'pathe';
@@ -19,7 +20,8 @@ import type { RolldownOptions } from 'rolldown';
  */
 export async function getRolldownConfig(ctx?: ConfigTypes.BuildOptions): Promise<RolldownOptions> {
   const root = ctx?.root ?? process.cwd();
-  const pkg = (await import(resolve(root, 'package.json'), { with: { type: 'json' } })).default;
+  // read, not imported: `import('C:/app/package.json')` is a URL of the scheme `c:`, and a `#` in a path starts a fragment
+  const pkg = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
   const input = ctx?.entry ?? 'src/index.ts';
   const output = ctx?.output?.dir ?? 'dist';
   const tsconfig = ctx?.tsconfig ?? 'tsconfig.json';
