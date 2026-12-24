@@ -10,4 +10,4 @@ pnpm run deploy   # needs `netlify login` and `netlify link`
 
 `GET /api/foo` answers with a greeting and the visitor's country, `GET /hello.txt` is `public/hello.txt`.
 
-Run `preview` from a copy of this directory outside the monorepo (`npx giget gh:vercube/vercube/examples/netlify`): inside a workspace the Netlify CLI looks for the site at the workspace root.
+Run `preview` and `deploy` in a project of your own: `pnpm create vercube my-api --deploy netlify` sets up the same thing. Inside this monorepo the Netlify CLI looks for the site at the workspace root, and a copy of this directory alone cannot be installed, because its dependencies point into the monorepo.
