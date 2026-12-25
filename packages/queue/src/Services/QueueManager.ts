@@ -2,8 +2,9 @@ import { HealthRegistry, ValidationProvider } from '@vercube/core';
 import { Container, Destroy, Init, Inject, InjectOptional } from '@vercube/di';
 import { Logger } from '@vercube/logger';
 import { countOutcome, injectTraceContext, traceProcess, tracePublish } from '../Common/Instrument';
+import { QueueErrors } from '../Errors/Catalog';
 import { QueueError } from '../Errors/QueueError';
-import { toQueueError } from '../Utils/Errors';
+import { asError } from '../Utils/Errors';
 import {
   ATTEMPT_HEADER,
   ATTEMPTS_HEADER,
@@ -77,7 +78,7 @@ export class QueueManager {
   /** Removes the health check of each mount that registered one */
   protected fHealthChecks: Map<string, () => void> = new Map();
 
-  /** Set by `close()`, so a late health probe does not connect a closed strategy again */
+  /** Set by `close()`, so a late job or health probe does not connect a closed strategy again */
   protected fClosed: boolean = false;
 
   /** Mounted strategies, indexed by mount name */
@@ -247,20 +248,16 @@ export class QueueManager {
     const mount = this.fStrategies.get(name);
 
     if (!mount || this.fClosed) {
-      throw new QueueError(
-        this.fClosed ? 'The queue manager is closed' : `No queue strategy is mounted under "${name}"`,
-        'ping',
-        undefined,
-        undefined,
-        false,
-      );
+      throw this.fClosed
+        ? QueueErrors.MANAGER_CLOSED({ operation: 'ping' })
+        : QueueErrors.STRATEGY_NOT_MOUNTED({ name, operation: 'ping' });
     }
 
     await this.ensureReady(mount);
 
     // unmounted or closed meanwhile: the strategy belongs to nobody now
     if (this.fStrategies.get(name) !== mount || this.fClosed) {
-      throw new QueueError(`The queue strategy "${name}" was closed`, 'ping', undefined, undefined, false);
+      throw QueueErrors.STRATEGY_CLOSED({ name, operation: 'ping' });
     }
 
     await mount.strategy.ping?.();
@@ -273,7 +270,8 @@ export class QueueManager {
    * @template TJob - Name of the job
    * @param {QueueTypes.AddRequest<TQueue, TJob>} request - Queue, job name, payload and per-job options
    * @returns {Promise<QueueTypes.JobRef>} Reference to the published job
-   * @throws {QueueError} When no strategy is mounted under the requested name, or the job cannot be published
+   * @throws {QueueError} When no strategy is mounted under the requested name, the manager is closed, or the job
+   *   cannot be published
    */
   public async add<TQueue extends QueueTypes.QueueName, TJob extends QueueTypes.JobName<TQueue>>(
     request: QueueTypes.AddRequest<TQueue, TJob>,
@@ -292,7 +290,9 @@ export class QueueManager {
 
         return ref;
       } catch (error) {
-        throw toQueueError(error, 'Failed to publish job', 'add', { strategy: mount.name, queue, job });
+        throw error instanceof QueueError
+          ? error
+          : QueueErrors.PUBLISH_FAILED({ cause: error, metadata: { strategy: mount.name, queue, job } });
       }
     });
   }
@@ -305,7 +305,8 @@ export class QueueManager {
    * @template TJob - Name of the jobs
    * @param {QueueTypes.AddManyRequest<TQueue, TJob>} request - Queue, job name, payloads and per-job options
    * @returns {Promise<QueueTypes.JobRef[]>} References to the published jobs, in the same order
-   * @throws {QueueError} When no strategy is mounted under the requested name, or the jobs cannot be published
+   * @throws {QueueError} When no strategy is mounted under the requested name, the manager is closed, or the jobs
+   *   cannot be published
    */
   public async addMany<TQueue extends QueueTypes.QueueName, TJob extends QueueTypes.JobName<TQueue>>(
     request: QueueTypes.AddManyRequest<TQueue, TJob>,
@@ -330,7 +331,9 @@ export class QueueManager {
 
         return refs;
       } catch (error) {
-        throw toQueueError(error, 'Failed to publish jobs', 'addMany', { strategy: mount.name, queue, job });
+        throw error instanceof QueueError
+          ? error
+          : QueueErrors.PUBLISH_MANY_FAILED({ cause: error, metadata: { strategy: mount.name, queue, job } });
       }
     });
   }
@@ -351,13 +354,12 @@ export class QueueManager {
     const existing = this.fRegistrations.get(key);
 
     if (existing) {
-      throw new QueueError(
-        `Job "${registration.job}" of queue "${registration.queue}" already has a handler`,
-        'register',
-        undefined,
-        { registered: existing.source, duplicate: registration.source },
-        false,
-      );
+      throw QueueErrors.HANDLER_DUPLICATE({
+        job: registration.job,
+        queue: registration.queue,
+        operation: 'register',
+        metadata: { registered: existing.source, duplicate: registration.source },
+      });
     }
 
     this.fRegistrations.set(key, registration);
@@ -421,6 +423,7 @@ export class QueueManager {
    */
   public async start(): Promise<void> {
     this.fStarted = true;
+    this.fClosed = false;
     this.warnTransientConsumers();
 
     return this.enqueue(async () => {
@@ -683,7 +686,7 @@ export class QueueManager {
       countOutcome({ queue, job: incoming.job }, 'unhandled');
 
       if (this.fDefaults.onUnhandled === 'fail') {
-        throw new QueueError(`No handler registered for job "${incoming.job}"`, 'process', undefined, { strategy, queue }, false);
+        throw QueueErrors.HANDLER_MISSING({ job: incoming.job, operation: 'process', metadata: { strategy, queue } });
       }
 
       return;
@@ -720,7 +723,7 @@ export class QueueManager {
 
       await this.runHooks('completed', registration, context);
     } catch (error) {
-      await this.handleFailure(error as Error, registration, context, performance.now() - started);
+      await this.handleFailure(asError(error), registration, context, performance.now() - started, incoming.payload);
     } finally {
       metrics.active--;
     }
@@ -734,6 +737,7 @@ export class QueueManager {
    * @param {QueueTypes.Registration} registration - Handler that failed
    * @param {QueueTypes.JobContext} context - Context of the failed attempt
    * @param {number} duration - How long the attempt took, in milliseconds
+   * @param {unknown} payload - The payload as it arrived, before the schema transformed it
    * @returns {Promise<void>} Resolves once a retry has been scheduled
    * @throws {Error} The original error, when the transport has to deal with the failure
    */
@@ -742,6 +746,7 @@ export class QueueManager {
     registration: QueueTypes.Registration,
     context: QueueTypes.JobContext,
     duration: number,
+    payload: unknown = context.payload,
   ): Promise<void> {
     const metrics = this.metricsFor(registration.strategy, registration.queue);
 
@@ -794,7 +799,7 @@ export class QueueManager {
       context.headers,
     );
 
-    await this.scheduleRetry(registration, context, error);
+    await this.scheduleRetry(registration, context, error, payload);
   }
 
   /**
@@ -806,10 +811,17 @@ export class QueueManager {
    * @param {QueueTypes.Registration} registration - Handler that failed
    * @param {QueueTypes.JobContext} context - Context of the failed attempt
    * @param {Error} error - Error the attempt failed with, reported when the retry cannot be published
+   * @param {unknown} payload - The payload as it arrived: the next attempt validates it again, so publishing the
+   *   transformed one would transform it twice
    * @returns {Promise<void>} Resolves once the retry exists, or once it has been scheduled on a timer
    * @throws {Error} When the retry could be published right away and the transport refused it
    */
-  protected scheduleRetry(registration: QueueTypes.Registration, context: QueueTypes.JobContext, error: Error): Promise<void> {
+  protected scheduleRetry(
+    registration: QueueTypes.Registration,
+    context: QueueTypes.JobContext,
+    error: Error,
+    payload: unknown = context.payload,
+  ): Promise<void> {
     // the backoff the job was published with wins over the handler's
     const wait = resolveBackoff(
       readBackoffHeader(context.headers[BACKOFF_HEADER]) ?? registration.options.backoff,
@@ -842,23 +854,22 @@ export class QueueManager {
       // to a strategy that has since been closed.
       const mount = this.fStrategies.get(registration.strategy);
 
-      return mount
-        ? mount.strategy.publish({
-            queue: registration.queue,
-            job: context.job,
-            payload: context.payload,
-            headers,
-            options,
-          })
-        : Promise.reject(
-            new QueueError(
-              `Strategy "${registration.strategy}" is no longer mounted`,
-              'publish',
-              undefined,
-              { queue: registration.queue, job: context.job },
-              false,
-            ),
-          );
+      if (!mount) {
+        return Promise.reject(
+          QueueErrors.STRATEGY_UNMOUNTED_BEFORE_RETRY({
+            strategy: registration.strategy,
+            operation: 'publish',
+            metadata: { queue: registration.queue, job: context.job },
+          }),
+        );
+      }
+
+      // the same goes for a manager closed during the backoff
+      if (this.isClosed(mount)) {
+        return Promise.reject(QueueErrors.MANAGER_CLOSED({ operation: 'publish' }));
+      }
+
+      return mount.strategy.publish({ queue: registration.queue, job: context.job, payload, headers, options });
     };
 
     // Nothing has to be waited for before the retry can be published, so it is
@@ -932,9 +943,10 @@ export class QueueManager {
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             reject(
-              new QueueError(`Job "${registration.job}" timed out after ${timeout}ms`, 'timeout', undefined, {
-                queue: registration.queue,
-                id: context.id,
+              QueueErrors.JOB_TIMEOUT({
+                job: registration.job,
+                timeout,
+                metadata: { queue: registration.queue, id: context.id },
               }),
             );
           }, timeout);
@@ -962,25 +974,17 @@ export class QueueManager {
     }
 
     if (!this.gValidation) {
-      throw new QueueError(
-        'A job declares a schema but no ValidationProvider is bound in the container',
-        'validate',
-        undefined,
-        { queue: registration.queue, job },
-        false,
-      );
+      throw QueueErrors.VALIDATION_PROVIDER_MISSING({ operation: 'validate', metadata: { queue: registration.queue, job } });
     }
 
     const result = await this.gValidation.validate(schema, payload);
 
     if (result.issues) {
-      throw new QueueError(
-        `Payload of job "${job}" failed validation`,
-        'validate',
-        undefined,
-        { queue: registration.queue, issues: result.issues },
-        false,
-      );
+      throw QueueErrors.PAYLOAD_INVALID({
+        job,
+        operation: 'validate',
+        metadata: { queue: registration.queue, issues: result.issues },
+      });
     }
 
     return result.value;
@@ -1181,13 +1185,36 @@ export class QueueManager {
       return;
     }
 
+    // Cleared first: a job published while the strategy closes is refused
+    // instead of being handed to a connection that is going away.
+    mount.ready = undefined;
+
+    await this.closeQuietly(mount);
+  }
+
+  /**
+   * Closes the strategy of a mount and reports a failure instead of throwing it.
+   *
+   * @param {QueueTypes.MountedStrategy} mount - Mount whose strategy is closed
+   * @returns {Promise<void>} Resolves once the strategy is closed, or once the failure was reported
+   */
+  protected async closeQuietly(mount: QueueTypes.MountedStrategy<any>): Promise<void> {
     try {
       await mount.strategy.close();
     } catch (error) {
       this.gLogger?.error(`Vercube/QueueManager::Failed to close strategy "${mount.name}"`, error);
     }
+  }
 
-    mount.ready = undefined;
+  /**
+   * Whether the manager was closed and is done with a mount. A job still running
+   * while the application shuts down may publish: its mount closes after it.
+   *
+   * @param {QueueTypes.MountedStrategy} mount - Mount to look at
+   * @returns {boolean} True when nothing may use the mount any more
+   */
+  protected isClosed(mount: QueueTypes.MountedStrategy<any>): boolean {
+    return this.fClosed && !mount.ready;
   }
 
   /**
@@ -1217,21 +1244,39 @@ export class QueueManager {
    * @throws {QueueError} When the strategy cannot be initialized
    */
   protected async ensureReady(mount: QueueTypes.MountedStrategy<any>): Promise<void> {
+    if (mount.ready) {
+      return mount.ready;
+    }
+
     // an async wrapper turns a strategy throwing synchronously into a rejection
-    mount.ready ??= (async () => mount.strategy.initialize(mount.initOptions))().then(
-      () => {
+    const ready = (async () => mount.strategy.initialize(mount.initOptions))().then(
+      async () => {
         mount.error = undefined;
+
+        // closed while it was still connecting, so nothing else closes what it has just opened
+        if (!mount.ready) {
+          await this.closeQuietly(mount);
+
+          throw QueueErrors.STRATEGY_CLOSED({ name: mount.name, operation: 'initialize' });
+        }
       },
       (error: Error) => {
-        mount.ready = undefined;
+        if (mount.ready === ready) {
+          mount.ready = undefined;
+        }
+
         mount.error = error;
         this.gLogger?.error(`Vercube/QueueManager::Failed to initialize strategy "${mount.name}"`, error);
 
-        throw toQueueError(error, `Failed to initialize strategy "${mount.name}"`, 'initialize', { strategy: mount.name });
+        throw error instanceof QueueError
+          ? error
+          : QueueErrors.STRATEGY_INIT_FAILED({ name: mount.name, cause: error, metadata: { strategy: mount.name } });
       },
     );
 
-    return mount.ready;
+    mount.ready = ready;
+
+    return ready;
   }
 
   /**
@@ -1240,16 +1285,23 @@ export class QueueManager {
    * @param {string} [name] - Mount name, defaults to `default`
    * @param {string} operation - Operation asking for the mount, reported in the error
    * @returns {Promise<QueueTypes.MountedStrategy>} The ready mount
-   * @throws {QueueError} When nothing is mounted under that name, or it cannot connect
+   * @throws {QueueError} When nothing is mounted under that name, the manager is closed, or it cannot connect
    */
   protected async resolveMount(name: string | undefined, operation: string): Promise<QueueTypes.MountedStrategy<any>> {
     const mountName = name ?? DEFAULT_STRATEGY;
     const mount = this.fStrategies.get(mountName);
 
     if (!mount) {
-      throw new QueueError(`No queue strategy is mounted as "${mountName}"`, operation, undefined, {
-        mounted: [...this.fStrategies.keys()],
+      throw QueueErrors.STRATEGY_UNKNOWN({
+        name: mountName,
+        operation,
+        metadata: { mounted: [...this.fStrategies.keys()] },
       });
+    }
+
+    // connecting again would leave a connection nothing closes
+    if (this.isClosed(mount)) {
+      throw QueueErrors.MANAGER_CLOSED({ operation });
     }
 
     await this.ensureReady(mount);
@@ -1279,13 +1331,11 @@ export class QueueManager {
   ): QueueTypes.JobOptions {
     // Delaying in this process would lose the job on a restart, so it is refused instead.
     if (options.delay !== undefined && options.delay > 0 && !mount.strategy.capabilities.delay) {
-      throw new QueueError(
-        `The "${mount.strategy.transport}" transport cannot delay jobs`,
+      throw QueueErrors.DELAY_UNSUPPORTED({
+        transport: mount.strategy.transport,
         operation,
-        undefined,
-        { strategy: mount.name, queue, job },
-        false,
-      );
+        metadata: { strategy: mount.name, queue, job },
+      });
     }
 
     const handler = (

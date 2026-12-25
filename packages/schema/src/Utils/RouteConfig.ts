@@ -1,9 +1,9 @@
 import { SchemaBodyResolver } from '../Resolvers/SchemaBodyResolver';
 import { SchemaDefaultsResolver } from '../Resolvers/SchemaDefaultsResolver';
-import { SchemaHeaderResolver, SchemaQueryParamResolver } from '../Resolvers/SchemaNamedArgsResolver';
+import { SchemaCookieResolver, SchemaHeaderResolver, SchemaQueryParamResolver } from '../Resolvers/SchemaNamedArgsResolver';
 import { SchemaPathParamsResolver } from '../Resolvers/SchemaPathParamsResolver';
 import { SchemaQueryParamsResolver } from '../Resolvers/SchemaQueryParamsResolver';
-import { toOpenApiPath } from './OpenApiPath';
+import { toOpenApiPaths } from './OpenApiPath';
 import type { RouteContext } from '../Resolvers/SchemaDefaultsResolver';
 import type { SchemaWarn } from './StandardSchema';
 import type { RouteConfig } from '@asteasolutions/zod-to-openapi';
@@ -19,25 +19,28 @@ export type SchemaRouteOptions = Omit<RouteConfig, 'method' | 'path' | 'response
 };
 
 /**
- * Builds the OpenAPI route config for a controller method.
+ * Builds the OpenAPI route configs for a controller method: one, or for a route
+ * with an optional parameter one per path it is documented as. The first has
+ * every parameter; the others get its `operationId` with a number, as the id
+ * is unique in a document.
  *
  * @param metadata - The metadata of the method.
  * @param options - Options passed to `@Schema`.
  * @param warn - Reports a validation schema that cannot be documented.
  * @param controllerPath - Path the controller is served at in this application, when it is known.
  * @param context - What the registry knows about the route, used for derived defaults.
- * @returns The route config, or undefined when the method has no route decorator.
+ * @returns The route configs, none when the method has no route decorator.
  */
-export function createRouteConfig(
+export function createRouteConfigs(
   metadata: MetadataTypes.Method | undefined,
   options: SchemaRouteOptions,
   warn?: SchemaWarn,
   controllerPath?: string,
   context?: RouteContext,
-): RouteConfig | undefined {
+): RouteConfig[] {
   // OpenAPI 3.0 path items have no `connect` operation
   if (!metadata?.method || !metadata.url || metadata.method.toUpperCase() === 'CONNECT') {
-    return undefined;
+    return [];
   }
 
   // The metadata only knows the path `@Controller()` declares; an application
@@ -47,26 +50,32 @@ export function createRouteConfig(
       ? `${controllerPath.replace(/\/$/, '')}/${metadata.path.replace(/^\//, '')}`
       : metadata.url;
 
-  const openApiPath = toOpenApiPath(url);
-  const path = openApiPath.path;
+  return toOpenApiPaths(url).map((openApiPath, index) => {
+    const schema: DeepPartial<RouteConfig> = {
+      method: metadata.method!.toLowerCase() as any,
+      path: openApiPath.path,
+      ...(options as any),
+      // `responses` is required by OpenAPI, derived from the route when `@Schema` has none
+      responses: options?.responses ?? { 200: { description: 'OK' } },
+    };
+    // the paths share their schemas, so what cannot be documented is reported once
+    const report = index === 0 ? warn : undefined;
 
-  const schema: DeepPartial<RouteConfig> = {
-    method: metadata.method.toLowerCase() as any,
-    path,
-    ...(options as any),
-    // `responses` is required by OpenAPI, derived from the route when `@Schema` has none
-    responses: options?.responses ?? { 200: { description: 'OK' } },
-  };
+    if (context) {
+      SchemaDefaultsResolver(metadata, (options ?? {}) as Partial<RouteConfig>, schema, context);
+    }
 
-  if (context) {
-    SchemaDefaultsResolver(metadata, (options ?? {}) as Partial<RouteConfig>, schema, context);
-  }
+    if (index > 0 && schema.operationId) {
+      schema.operationId = `${schema.operationId}_${index + 1}`;
+    }
 
-  SchemaPathParamsResolver(openApiPath, metadata, schema);
-  SchemaBodyResolver(metadata, schema, warn);
-  SchemaQueryParamsResolver(metadata, schema, warn);
-  SchemaQueryParamResolver(metadata, schema, warn);
-  SchemaHeaderResolver(metadata, schema, warn);
+    SchemaPathParamsResolver(openApiPath, metadata, schema);
+    SchemaBodyResolver(metadata, schema, report);
+    SchemaQueryParamsResolver(metadata, schema, report);
+    SchemaQueryParamResolver(metadata, schema, report);
+    SchemaHeaderResolver(metadata, schema, report);
+    SchemaCookieResolver(metadata, schema, report);
 
-  return schema as RouteConfig;
+    return schema as RouteConfig;
+  });
 }

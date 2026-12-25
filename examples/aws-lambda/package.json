@@ -19,7 +19,7 @@
     "@vercube/di": "workspace:*",
     "@vercube/logger": "workspace:*",
     "@vercube/serverless": "workspace:*",
-    "serverless": "4.46.0",
-    "serverless-offline": "14.8.4"
+    "serverless": "4.50.0",
+    "serverless-offline": "14.8.5"
   }
 }

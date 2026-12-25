@@ -1,3 +1,5 @@
+import { describeError, getErrorGuidance } from '@vercube/di';
+import { CliErrors } from '../Errors/Catalog';
 import { RecipeError } from './RecipeError';
 import { resolveRecipes } from './Resolve';
 import type { Project } from './Project';
@@ -32,9 +34,11 @@ export async function applyRecipes(
       const value = resolvedAnswers[recipe.id][prompt.name];
 
       if (prompt.options.length > 0 && !prompt.options.some((option) => option.value === value)) {
-        throw new RecipeError(
-          `--${prompt.flag} must be one of ${prompt.options.map((option) => option.value).join(', ')}, got ${value}.`,
-        );
+        throw CliErrors.FLAG_VALUE_INVALID({
+          flag: prompt.flag,
+          options: prompt.options.map((option) => option.value).join(', '),
+          value,
+        });
       }
     }
   }
@@ -42,11 +46,13 @@ export async function applyRecipes(
   const { recipes, implied } = resolveRecipes(selected, catalog, resolvedAnswers);
   const ids = new Set(recipes.map((recipe) => recipe.id));
 
+  assertCombinable(recipes);
+
   for (const recipe of recipes) {
     const reason = recipe.unsupported?.(project);
 
     if (reason) {
-      throw new RecipeError(`${recipe.label} cannot be added to this project: ${reason}`);
+      throw CliErrors.RECIPE_UNSUPPORTED({ label: recipe.label, reason });
     }
   }
 
@@ -59,10 +65,16 @@ export async function applyRecipes(
     } catch (error) {
       // all or nothing: a module half wired in is worse than none
       const unrestored = project.rollback();
-      const left = unrestored.length > 0 ? ` These files could not be restored: ${unrestored.join(', ')}.` : '';
 
-      if (error instanceof RecipeError || left) {
-        throw new RecipeError(`${recipe.label}: ${(error as Error).message}${left}`, { cause: error });
+      if (error instanceof RecipeError || unrestored.length > 0) {
+        const failure = CliErrors.RECIPE_FAILED(
+          { label: recipe.label, reason: (error as Error).message, unrestored: unrestored.join(', ') },
+          { cause: error },
+        );
+        const guidance = error instanceof RecipeError ? getErrorGuidance(error) : undefined;
+
+        // the error of the recipe says more than "a recipe failed": its code and fix are kept
+        throw guidance?.why ? describeError(failure, guidance) : failure;
       }
 
       throw error;
@@ -82,6 +94,23 @@ export async function applyRecipes(
     notes: since(after.notes, before.notes),
     builds: since(after.builds, before.builds),
   };
+}
+
+/**
+ * Fails when one of the recipes rules another one out.
+ *
+ * @param {RecipeTypes.Recipe[]} recipes - The recipes to apply together
+ * @returns {void}
+ * @throws {RecipeError} With the reason, on the first pair that does not go together
+ */
+export function assertCombinable(recipes: RecipeTypes.Recipe<any>[]): void {
+  for (const { excludes = {} } of recipes) {
+    const excluded = recipes.find((recipe) => excludes[recipe.id]);
+
+    if (excluded) {
+      throw CliErrors.RECIPE_UNSUPPORTED({ label: excluded.label, reason: excludes[excluded.id] });
+    }
+  }
 }
 
 /**

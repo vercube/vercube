@@ -1,7 +1,17 @@
 import { createServer } from 'node:http';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BaseMiddleware, Controller, createApp, Get, Middleware, Response as Res, SetHeader, UnauthorizedError } from '../../src';
+import {
+  BaseMiddleware,
+  Controller,
+  createApp,
+  ErrorHandlerProvider,
+  Get,
+  Middleware,
+  Response as Res,
+  SetHeader,
+  UnauthorizedError,
+} from '../../src';
 import type { App } from '../../src';
 import type { AddressInfo } from 'node:net';
 
@@ -103,6 +113,87 @@ class HeadersController {
   }
 }
 
+class GuardMiddleware extends BaseMiddleware {
+  public override onRequest(): void {
+    throw new UnauthorizedError('nope');
+  }
+}
+
+class PassMiddleware extends BaseMiddleware {
+  public override onRequest(): void {}
+}
+
+class LateGuardMiddleware extends BaseMiddleware {
+  public override onRequest(_request: Request, response: Response): void {
+    response.headers.set('x-request-seen', 'yes');
+
+    throw new UnauthorizedError('nope');
+  }
+}
+
+@Controller('/guarded')
+class GuardedController {
+  @Get('/untouched')
+  @Middleware(GuardMiddleware)
+  public untouched(): unknown {
+    return { ok: true };
+  }
+
+  @Get('/touched')
+  @Middleware(LateGuardMiddleware)
+  public touched(): unknown {
+    return { ok: true };
+  }
+
+  @Get('/action')
+  @Middleware(PassMiddleware)
+  @SetHeader('x-set-header', 'yes')
+  public action(): unknown {
+    throw new UnauthorizedError('nope');
+  }
+}
+
+// No middleware and no action: the routes are served on the simple path,
+// which hands a response of the handler's own on without merging anything.
+@Controller('/plain')
+class PlainController {
+  @Get('/proxied')
+  public proxied(): Promise<Response> {
+    return globalThis.fetch(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`);
+  }
+
+  @Get('/proxied-static')
+  @SetHeader('x-set-header', 'yes')
+  public proxiedStatic(): Promise<Response> {
+    return globalThis.fetch(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`);
+  }
+
+  // What a runtime that leaves `type` at `default` hands back from `fetch()`
+  @Get('/untyped')
+  public untyped(): Response {
+    const response = new Response('proxied', { headers: { 'content-encoding': 'gzip', 'content-length': '27' } });
+
+    Object.defineProperty(response, 'url', { value: 'http://upstream.test/' });
+
+    return response;
+  }
+
+  @Get('/encoded')
+  public encoded(): Response {
+    return new Response(gzipSync('own'), { headers: { 'content-encoding': 'gzip' } });
+  }
+
+  @Get('/throws')
+  public throws(): unknown {
+    throw new UnauthorizedError('nope');
+  }
+
+  @Get('/rejects')
+  public async rejects(): Promise<unknown> {
+    throw new UnauthorizedError('nope');
+  }
+}
+
 @Controller('/denied')
 @Middleware(CorsMiddleware)
 @Middleware(DenyMiddleware)
@@ -124,6 +215,8 @@ describe('Headers of handler-built responses', () => {
       setup: (instance) => {
         instance.container.bind(HeadersController);
         instance.container.bind(DeniedController);
+        instance.container.bind(GuardedController);
+        instance.container.bind(PlainController);
       },
     });
   });
@@ -239,6 +332,102 @@ describe('Headers of handler-built responses', () => {
     expect(response.headers.getSetCookie()).toEqual(['session=abc', 'csrf=xyz']);
     expect(response.headers.get('content-type')).not.toBe('application/pdf');
   });
+
+  it('should answer an error with its own headers when nothing touched the response', async () => {
+    const response = await fetch('/untouched', '/guarded');
+
+    expect(response.status).toBe(401);
+    expect([...response.headers]).toEqual([['content-type', 'application/json']]);
+    expect(await response.json()).toMatchObject({ status: 401, message: 'nope' });
+  });
+
+  it('should keep a header a middleware set before it failed', async () => {
+    const response = await fetch('/touched', '/guarded');
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('x-request-seen')).toBe('yes');
+  });
+
+  it('should keep the header of a static action when the handler fails', async () => {
+    const response = await fetch('/action', '/guarded');
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('x-set-header')).toBe('yes');
+  });
+
+  it('should drop the stale encoding of a fetched response an error handler answers with', async () => {
+    const proxying = await createApp({
+      cfg: { requestLogging: false, requestContext: false },
+      setup: (instance) => {
+        instance.container.bind(GuardedController);
+      },
+    });
+
+    proxying.container.bindMock(ErrorHandlerProvider, {
+      handleError: () => globalThis.fetch(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`),
+    });
+
+    const response = await proxying.fetch(new globalThis.Request('http://localhost/guarded/untouched'));
+
+    // the body arrives decoded, so it must not claim to be gzip
+    expect(response.headers.get('content-encoding')).toBeNull();
+    expect(await response.text()).toBe('proxied');
+  });
+
+  it('should drop the stale encoding of a fetched response on a route without middlewares', async () => {
+    const response = await fetch('/proxied', '/plain');
+
+    expect(response.headers.get('content-encoding')).toBeNull();
+    expect(response.headers.get('content-length')).toBeNull();
+    expect(response.headers.get('content-type')).toBe('text/plain');
+    expect(await response.text()).toBe('proxied');
+  });
+
+  it('should drop the stale encoding of a fetched response on a route with static actions', async () => {
+    const response = await fetch('/proxied-static', '/plain');
+
+    expect(response.headers.get('content-encoding')).toBeNull();
+    expect(response.headers.get('content-length')).toBeNull();
+    expect(response.headers.get('x-set-header')).toBe('yes');
+    expect(await response.text()).toBe('proxied');
+  });
+
+  it('should tell a fetched response by its url when the runtime gives it no type', async () => {
+    const response = await fetch('/untyped', '/plain');
+
+    expect(response.headers.get('content-encoding')).toBeNull();
+    expect(response.headers.get('content-length')).toBeNull();
+    expect(await response.text()).toBe('proxied');
+  });
+
+  it('should keep the encoding of a response the handler encoded itself', async () => {
+    const response = await fetch('/encoded', '/plain');
+
+    expect(response.headers.get('content-encoding')).toBe('gzip');
+    expect(gunzipSync(Buffer.from(await response.arrayBuffer())).toString()).toBe('own');
+  });
+
+  it.each(['/throws', '/rejects'])(
+    'should drop the stale encoding of a fetched error response on a route without middlewares (%s)',
+    async (path) => {
+      const proxying = await createApp({
+        cfg: { requestLogging: false, requestContext: false },
+        setup: (instance) => {
+          instance.container.bind(PlainController);
+        },
+      });
+
+      proxying.container.bindMock(ErrorHandlerProvider, {
+        handleError: () => globalThis.fetch(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`),
+      });
+
+      const response = await proxying.fetch(new globalThis.Request(`http://localhost/plain${path}`));
+
+      expect(response.headers.get('content-encoding')).toBeNull();
+      expect(response.headers.get('content-length')).toBeNull();
+      expect(await response.text()).toBe('proxied');
+    },
+  );
 
   it('should copy middleware headers onto a response a middleware ended the request with', async () => {
     const response = await fetch('/', '/denied');

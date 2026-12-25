@@ -14,6 +14,7 @@ There is no `app.addPlugin()` in `createApp`; the plugin pipeline loads from con
 
 ```bash
 pnpm install
+pnpm build
 pnpm --filter @examples/custom-plugin dev
 ```
 
@@ -27,9 +28,3 @@ pnpm --filter @examples/custom-plugin plugin-info
 ## Docs
 
 See **[Plugins](https://vercube.dev/docs/advanced/custom-plugin)** and the **[Examples](https://vercube.dev/docs/getting-started/examples)** overview on the docs site (or `docs/` in the repo).
-
-## Copy with giget
-
-```bash
-npx giget gh:vercube/vercube/examples/custom-plugin vercube-custom-plugin
-```

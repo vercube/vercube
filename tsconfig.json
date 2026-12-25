@@ -36,6 +36,7 @@
       "@vercube/testing/telemetry": ["./packages/testing/src/Telemetry.ts"],
       "@vercube/testing/ws": ["./packages/testing/src/Websocket.ts"],
       "@vercube/queue/testing": ["./packages/queue/src/Testing.ts"],
+      "@vercube/ratelimit/testing": ["./packages/ratelimit/src/Testing.ts"],
       "@vercube/scheduler/cli": ["./packages/scheduler/src/Cli.ts"],
       "@vercube/scheduler/testing": ["./packages/scheduler/src/Testing.ts"],
       "@vercube/scheduler/stores/MemoryStore": ["./packages/scheduler/src/Stores/MemoryStore.ts"],
@@ -43,8 +44,12 @@
       "@vercube/scheduler/stores/RedisStore": ["./packages/scheduler/src/Stores/RedisStore.ts"],
       "@vercube/ws/adapters/RedisAdapter": ["./packages/ws/src/Adapters/RedisAdapter.ts"],
       "@vercube/storage/drivers/MemoryStorage": ["./packages/storage/src/Drivers/MemoryStorage.ts"],
+      "@vercube/storage/drivers/RedisStorage": ["./packages/storage/src/Drivers/RedisStorage.ts"],
       "@vercube/storage/drivers/S3Storage": ["./packages/storage/src/Drivers/S3Storage.ts"],
-      "@vercube/*": ["./packages/*/src"]
+      "@vercube/*": ["./packages/*/src"],
+      // The umbrella package: an entry sits at the path of its subpath.
+      "vercube": ["./packages/vercube/src/index.ts"],
+      "vercube/*": ["./packages/vercube/src/*"]
     }
   },
   "include": [

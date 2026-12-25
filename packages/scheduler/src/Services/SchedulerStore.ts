@@ -101,6 +101,17 @@ export abstract class SchedulerStore<InitOptions = undefined> {
   public abstract release(key: string, owner: string): Promise<boolean>;
 
   /**
+   * Reads who holds a claim, without changing it. A queue target needs it to
+   * repeat a run whose worker crashed: the lock of that worker outlives it, and
+   * the owner tells that it belongs to the same occurrence. A store without this
+   * method skips such a run as an overlap.
+   *
+   * @param key - Claimed key
+   * @returns The token of the holder, or null when nobody holds the key
+   */
+  public holder?(key: string): Promise<string | null>;
+
+  /**
    * Reads what is known of the last run of a job.
    *
    * @param job - Name of the job

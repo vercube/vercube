@@ -1,5 +1,9 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import Module from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { resolve } from 'pathe';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const loadRunner = vi.hoisted(() => vi.fn().mockResolvedValue({ name: 'node-worker' }));
 const runnerCallbacks = vi.hoisted(() => ({
@@ -104,6 +108,38 @@ describe('matchesNoExternal', () => {
   });
 });
 
+describe('the default patterns and the unscoped package', () => {
+  it('keep vercube and every vercube/<module> in the graph, like @vercube/*', () => {
+    // Vite tests the package name, the production predicate the specifier
+    for (const id of ['vercube', 'vercube/queue', 'vercube/queue/strategies/MemoryStrategy', '@vercube/core']) {
+      expect(matchesNoExternal(id, DEFAULT_NO_EXTERNAL), id).toBe(true);
+    }
+  });
+
+  it('do not take a package that only starts with the same letters', () => {
+    for (const id of ['vercube-plugin-x', 'vercubed', 'my-vercube', '@acme/vercube']) {
+      expect(matchesNoExternal(id, DEFAULT_NO_EXTERNAL), id).toBe(false);
+    }
+  });
+
+  it('treat a file of vercube as part of the bundle, and bundle what it imports', () => {
+    const external = createProdExternal();
+    const importer = '/app/node_modules/vercube/dist/index.mjs';
+
+    expect(isFromBundledPackage(importer, DEFAULT_NO_EXTERNAL)).toBe(true);
+    expect(external('vercube')).toBe(false);
+    expect(external('vercube/queue')).toBe(false);
+    expect(external('@vercube/core', importer)).toBe(false);
+  });
+
+  it('are what the dev environment passes to resolve.noExternal', () => {
+    const { resolve: resolved } = createVercubeEnvironment(ctx());
+    const patterns = (resolved as { noExternal: (string | RegExp)[] }).noExternal;
+
+    expect(patterns.some((pattern) => pattern instanceof RegExp && pattern.test('vercube'))).toBe(true);
+  });
+});
+
 describe('extractPackageName', () => {
   it('parses scoped and unscoped package paths', () => {
     expect(extractPackageName('/app/node_modules/@vercube/core/dist/index.mjs')).toBe('@vercube/core');
@@ -155,6 +191,65 @@ describe('createVercubeResolveAliases', () => {
 
     expect(aliases['@vercube/core']).toContain('packages/core');
     expect(aliases['@vercube/di']).toContain('packages/di');
+  });
+
+  describe('in an app that installs the framework as vercube', () => {
+    let app: string;
+
+    /** Writes a package into a node_modules directory. */
+    const install = (modules: string, name: string): string => {
+      const directory = join(modules, name);
+
+      mkdirSync(join(directory, 'dist'), { recursive: true });
+      writeFileSync(join(directory, 'package.json'), JSON.stringify({ name, type: 'module', main: './dist/index.mjs' }));
+      writeFileSync(join(directory, 'dist/index.mjs'), 'export {};');
+
+      return directory;
+    };
+
+    // The shim pnpm writes for a binary (vitest here, vite in an application)
+    // puts its hoisted directory in NODE_PATH, where every workspace package is
+    // linked. A `require` from anywhere finds them there, so the layout below
+    // would not be what decides.
+    const rereadNodePath = (): void => (Module as unknown as { _initPaths(): void })._initPaths();
+
+    beforeEach(() => {
+      vi.stubEnv('NODE_PATH', '');
+      rereadNodePath();
+      // realpath: the temporary directory of macOS is a symlink, and Node resolves to the real file
+      app = realpathSync(mkdtempSync(join(tmpdir(), 'vercube-vite-aliases-')));
+      writeFileSync(join(app, 'package.json'), JSON.stringify({ dependencies: { vercube: '1.6.0' } }));
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      rereadNodePath();
+      rmSync(app, { recursive: true, force: true });
+    });
+
+    it('resolves the scoped packages from where vercube is installed when the app cannot see them', () => {
+      // the layout of pnpm: the app links vercube, and its dependencies sit next to the real package
+      const store = join(app, 'node_modules/.pnpm/vercube@1.6.0/node_modules');
+      const umbrella = install(store, 'vercube');
+      const core = install(store, '@vercube/core');
+
+      symlinkSync(umbrella, join(app, 'node_modules/vercube'), 'dir');
+
+      const aliases = createVercubeResolveAliases(app);
+
+      expect(aliases['@vercube/core']).toBe(join(core, 'dist/index.mjs'));
+      // not installed anywhere: no key, the import falls through
+      expect(Object.keys(aliases)).toEqual(['@vercube/core']);
+    });
+
+    it('prefers the copy the app sees itself', () => {
+      const own = install(join(app, 'node_modules'), '@vercube/core');
+
+      install(join(app, 'node_modules'), 'vercube');
+      install(join(app, 'node_modules/vercube/node_modules'), '@vercube/core');
+
+      expect(createVercubeResolveAliases(app)['@vercube/core']).toBe(join(own, 'dist/index.mjs'));
+    });
   });
 });
 

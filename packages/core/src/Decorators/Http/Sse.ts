@@ -1,5 +1,6 @@
 import { BaseDecorator, createDecorator, Inject, InjectOptional } from '@vercube/di';
 import { Logger } from '@vercube/logger';
+import { CoreErrors } from '../../Errors/Catalog';
 import { MetadataResolver } from '../../Services/Metadata/MetadataResolver';
 import { RequestHandler } from '../../Services/Router/RequestHandler';
 import { Router } from '../../Services/Router/Router';
@@ -41,6 +42,13 @@ class SseDecorator extends BaseDecorator<SseDecoratorOptions> {
     initializeMetadata(this.prototype);
     const method = initializeMetadataMethod(this.prototype, this.propertyName);
     method.method = 'GET';
+    if (method.meta.stream) {
+      throw CoreErrors.STREAM_SSE_COMBINED({
+        handler: `${this.instance?.constructor?.name}::${this.propertyName}`,
+        decorator: 'Sse',
+      });
+    }
+
     // declarative marker, for tools such as the OpenAPI generator
     method.meta.sse = true;
 

@@ -1,4 +1,5 @@
 import { Redis } from 'ioredis';
+import { WsErrors } from '../Errors/Catalog';
 import type { WebsocketTypes } from '../Types/WebsocketTypes';
 import type { Cluster } from 'ioredis';
 
@@ -49,7 +50,7 @@ export function encodeAdapterMessage(message: WebsocketTypes.AdapterMessage): Bu
   const header = Buffer.from(JSON.stringify({ i: message.instanceId }));
 
   if (header.length > MAX_HEADER) {
-    throw new Error('RedisWebsocketAdapter::instance id is too long');
+    throw WsErrors.REDIS_ADAPTER_INSTANCE_ID_TOO_LONG();
   }
 
   const isText = typeof message.data === 'string';
@@ -107,7 +108,7 @@ export function decodeAdapterMessage(room: string, payload: Buffer): WebsocketTy
  * over Redis pub/sub, one channel per room (`<prefix>:room:<room>`), so an
  * instance only receives the rooms it has peers in.
  *
- * Requires the optional `ioredis` dependency.
+ * Requires `ioredis`, an optional peer dependency: install it next to the module.
  *
  * @example
  * ```ts
@@ -203,7 +204,7 @@ export class RedisWebsocketAdapter implements WebsocketTypes.Adapter {
    */
   public async publish(message: WebsocketTypes.AdapterMessage): Promise<void> {
     if (!this.fPublisher) {
-      throw new Error('RedisWebsocketAdapter::not initialized');
+      throw WsErrors.REDIS_ADAPTER_NOT_INITIALIZED();
     }
 
     await this.fPublisher.publish(this.channel(message.room), encodeAdapterMessage(message));
@@ -235,7 +236,7 @@ export class RedisWebsocketAdapter implements WebsocketTypes.Adapter {
    */
   private get subscriber(): Redis | Cluster {
     if (!this.fSubscriber) {
-      throw new Error('RedisWebsocketAdapter::not initialized');
+      throw WsErrors.REDIS_ADAPTER_NOT_INITIALIZED();
     }
 
     return this.fSubscriber;

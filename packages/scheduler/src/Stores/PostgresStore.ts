@@ -1,5 +1,7 @@
+import { InjectOptional } from '@vercube/di';
+import { Logger } from '@vercube/logger';
 import { Pool } from 'pg';
-import { SchedulerError } from '../Errors/SchedulerError';
+import { SchedulerErrors } from '../Errors/Catalog';
 import { SchedulerStore } from '../Services/SchedulerStore';
 import type { SchedulerTypes } from '../Types/SchedulerTypes';
 
@@ -13,6 +15,12 @@ export interface PostgresQueryable {
 
   /** Closes the pool. */
   end?(): Promise<void>;
+
+  /** Listens to the errors of idle connections, or of a checked out one. */
+  on?(event: 'error', listener: (error: Error) => void): unknown;
+
+  /** Removes such a listener again. */
+  removeListener?(event: 'error', listener: (error: Error) => void): unknown;
 }
 
 /** SQLSTATE codes a concurrent `CREATE TABLE IF NOT EXISTS` can fail with although the table now exists. */
@@ -23,7 +31,11 @@ export interface PostgresStoreOptions {
   /** Connection string, such as `postgres://user:pass@localhost:5432/app`. Ignored when `pool` is given. */
   connectionString?: string;
 
-  /** An existing pool. The store never closes a pool it was given. */
+  /**
+   * An existing pool. The store never closes a pool it was given, and leaves its
+   * `error` event to you: without a listener, `pg` ends the process when the
+   * database drops an idle connection.
+   */
   pool?: PostgresQueryable;
 
   /** Schema holding the tables, the connection's search path when not set. */
@@ -57,7 +69,7 @@ const HOUSEKEEPING_INTERVAL = 10 * 60_000;
  * Expired claims are deleted every ten minutes, by whichever replicas happen to
  * run the cleanup.
  *
- * Requires the optional `pg` dependency.
+ * Requires `pg`, an optional peer dependency: install it next to the module.
  *
  * @example
  * ```ts
@@ -90,6 +102,10 @@ const HOUSEKEEPING_INTERVAL = 10 * 60_000;
 export class PostgresStore extends SchedulerStore<PostgresStoreOptions | undefined> {
   /** @inheritdoc */
   public readonly name: string = 'postgres';
+
+  /** Logger instance */
+  @InjectOptional(Logger)
+  private gLogger!: Logger | null;
 
   /** Pool the store talks to */
   private fPool: PostgresQueryable | null = null;
@@ -128,6 +144,13 @@ export class PostgresStore extends SchedulerStore<PostgresStoreOptions | undefin
     } else {
       this.fPool = new Pool({ connectionString: options?.connectionString }) as unknown as PostgresQueryable;
       this.fOwnsPool = true;
+
+      // `pg` reports an idle connection the database closed as an `error` of the
+      // pool, and Node ends the process when nobody listens. The pool has already
+      // dropped the connection by then and opens another one for the next query.
+      this.fPool.on?.('error', (error) => {
+        this.gLogger?.warn('Vercube/PostgresStore::The database closed an idle connection', error);
+      });
     }
 
     if (options?.createTables ?? true) {
@@ -161,6 +184,10 @@ export class PostgresStore extends SchedulerStore<PostgresStoreOptions | undefin
     }
 
     const client = await this.pool.connect();
+    // the pool does not listen to a checked out connection; the query running on it rejects as well
+    const ignore = (): void => undefined;
+
+    client.on?.('error', ignore);
 
     try {
       await client.query('BEGIN');
@@ -173,6 +200,7 @@ export class PostgresStore extends SchedulerStore<PostgresStoreOptions | undefin
       throw error;
     } finally {
       client.release();
+      client.removeListener?.('error', ignore);
     }
   }
 
@@ -249,6 +277,13 @@ export class PostgresStore extends SchedulerStore<PostgresStoreOptions | undefin
   }
 
   /** @inheritdoc */
+  public override async holder(key: string): Promise<string | null> {
+    const { rows } = await this.pool.query(`SELECT owner FROM ${this.fLocks} WHERE key = $1 AND expires_at > now()`, [key]);
+
+    return rows[0]?.owner ?? null;
+  }
+
+  /** @inheritdoc */
   public async getState(job: string): Promise<SchedulerTypes.JobState | null> {
     const { rows } = await this.pool.query(
       `SELECT last_scheduled_at, last_started_at, last_finished_at, last_outcome, last_instance, last_error
@@ -300,7 +335,7 @@ export class PostgresStore extends SchedulerStore<PostgresStoreOptions | undefin
   /** @inheritdoc */
   public override async ping(): Promise<void> {
     if (!this.fPool) {
-      throw new Error('The Postgres store is not initialized');
+      throw SchedulerErrors.POSTGRES_STORE_PING_NOT_INITIALIZED();
     }
 
     await this.fPool.query('SELECT 1');
@@ -345,7 +380,7 @@ export class PostgresStore extends SchedulerStore<PostgresStoreOptions | undefin
    */
   private get pool(): PostgresQueryable {
     if (!this.fPool) {
-      throw new SchedulerError('PostgresStore is not initialized', 'store', undefined, undefined, false);
+      throw SchedulerErrors.POSTGRES_STORE_NOT_INITIALIZED();
     }
 
     return this.fPool;

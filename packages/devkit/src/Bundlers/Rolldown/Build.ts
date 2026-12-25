@@ -20,7 +20,18 @@ export async function build(ctx: ConfigTypes.BuildOptions): Promise<void> {
   const bundlerConfig = await getRolldownConfig(ctx);
 
   // Execute build process using rolldown bundler
-  const build = await rolldown({ ...bundlerConfig });
+  const build = await rolldown({
+    ...bundlerConfig,
+    transform: {
+      ...bundlerConfig.transform,
+      define: {
+        // Left alone, Rolldown writes "development" in its place, also in a
+        // build that is deployed. A server reads the variable where it runs.
+        'process.env.NODE_ENV': 'process.env.NODE_ENV',
+        ...bundlerConfig.transform?.define,
+      },
+    },
+  });
 
   // Process and write output to destination
   const outputs = Array.isArray(bundlerConfig.output) ? bundlerConfig.output : [bundlerConfig.output];

@@ -1,4 +1,5 @@
 import { defineRecipe } from '../Apply';
+import { excludedFromWorker } from './Cloudflare';
 import { usePostgres, useRedis } from './Services';
 import { VERSIONS } from './Versions';
 
@@ -43,6 +44,7 @@ export const schedulerRecipe = defineRecipe<{ store: string }>({
   id: 'scheduler',
   label: 'Scheduler',
   hint: 'cron and interval jobs',
+  unsupported: (project) => excludedFromWorker(project, 'scheduler'),
   prompts: [
     {
       name: 'store',
@@ -58,8 +60,6 @@ export const schedulerRecipe = defineRecipe<{ store: string }>({
   ],
   apply: ({ project, answers }) => {
     project.addDependencies({ '@vercube/scheduler': 'latest' });
-    // reaches BullMQ's native MessagePack decoder through the module's optional queue support
-    project.allowBuilds(['msgpackr-extract']);
 
     let store = 'defineSchedulerStore({ store: MemoryStore })';
     let storeClass = 'MemoryStore';

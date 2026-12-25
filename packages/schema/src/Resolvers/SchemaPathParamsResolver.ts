@@ -12,21 +12,34 @@ import type { DeepPartial, MetadataTypes } from '@vercube/core';
  * documented with that schema, converted through its JSON Schema converter
  * when it is not classic zod. Anything else is documented as a
  * string, which is what the router passes to `@Param`. A `request.params`
- * schema set explicitly in `@Schema` takes precedence and is left untouched.
+ * schema set explicitly in `@Schema` takes precedence, without the parameters
+ * this path goes without.
  *
- * @param params - Names of the path parameters.
+ * @param openApiPath - The path being documented.
  * @param metadata - The metadata of the method.
  * @param schema - The schema to resolve the path params for.
  * @returns void
  */
 export function SchemaPathParamsResolver(
-  openApiPath: Pick<OpenApiPath, 'params' | 'optional' | 'patterns'>,
+  openApiPath: Pick<OpenApiPath, 'params' | 'absent' | 'patterns'>,
   metadata: MetadataTypes.Method,
   schema: DeepPartial<RouteConfig>,
 ): void {
-  const { params, optional, patterns } = openApiPath;
+  const { params, absent, patterns } = openApiPath;
+  const explicit = schema.request?.params as z.ZodObject | undefined;
 
-  if (params.length === 0 || schema.request?.params) {
+  if (explicit) {
+    // `/pages/:id?` is documented as `/pages` too, which has no `id`
+    if (absent.length > 0 && explicit.shape) {
+      const present = Object.entries(explicit.shape).filter(([name]) => !absent.includes(name));
+
+      schema.request = { ...schema.request, params: z.object(Object.fromEntries(present)) as any };
+    }
+
+    return;
+  }
+
+  if (params.length === 0) {
     return;
   }
 
@@ -42,7 +55,7 @@ export function SchemaPathParamsResolver(
     if (documented) {
       // a path param is required in OpenAPI, even when the schema is optional
       // or has a default, which zod-to-openapi documents as optional
-      validated.set(arg.data?.name, documented.openapi({ param: { required: !optional.includes(arg.data?.name) } }));
+      validated.set(arg.data?.name, documented.openapi({ param: { required: true } }));
     }
   }
 
@@ -53,10 +66,8 @@ export function SchemaPathParamsResolver(
         params.map((name) => {
           const documented =
             validated.get(name) ??
-            // `:id?` may be left out, and `:id(\d+)` only matches what its expression does
-            z
-              .string()
-              .openapi({ param: { required: !optional.includes(name) }, ...(patterns[name] ? { pattern: patterns[name] } : {}) });
+            // `:id(\d+)` only matches what its expression does
+            z.string().openapi({ param: { required: true }, ...(patterns[name] ? { pattern: patterns[name] } : {}) });
 
           return [name, documented];
         }),

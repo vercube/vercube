@@ -33,13 +33,15 @@
 pnpm add @vercube/queue
 ```
 
-Install the client of the transport you use, they are all optional:
+Install the client of the transport you use. They are optional peer dependencies, so none comes with the module:
 
 ```bash
-pnpm add bullmq       # BullMQ, backed by Redis
-pnpm add amqplib      # RabbitMQ
-pnpm add kafkajs      # Kafka
+pnpm add bullmq ioredis   # BullMQ, backed by Redis
+pnpm add amqplib          # RabbitMQ
+pnpm add kafkajs          # Kafka
 ```
+
+With pnpm, adding `bullmq` ends with `ERR_PNPM_IGNORED_BUILDS` for `msgpackr-extract`. The packages are installed; add `allowBuilds: { msgpackr-extract: true }` to `pnpm-workspace.yaml` to approve its install script, or let `vercube add queue` write it.
 
 ## 📖 Usage
 

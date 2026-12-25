@@ -99,8 +99,21 @@ export namespace ConfigTypes {
      * The typed route map for `@vercube/client`, written by `vercube build`,
      * `vercube dev`, `vercube typegen` and the Vite plugin.
      *
-     * On by default when the project depends on `@vercube/client`. `false`
-     * turns it off; an object turns it on and sets where it is written.
+     * `false` turns it off. `true` or an object turns it on, in dev and after a
+     * build; an object also sets where it is written.
+     *
+     * The default, when the option is not set:
+     *
+     * - `vercube dev` and the Vite dev server: on for a project whose
+     *   `package.json` lists `@vercube/client` or `vercube`, or whose
+     *   workspace root lists `vercube`.
+     * - `vercube build` and `vite build`: on only for a project that lists
+     *   `@vercube/client` itself. Writing the map there runs the built
+     *   application once to read its routes, which executes its code
+     *   (top-level code, `setup`, `@Init` hooks). A project on `vercube` gets
+     *   its map in dev, with `vercube typegen`, or after a build with
+     *   `typegen: true`.
+     * - `vercube typegen`: always on, unless the option is `false`.
      */
     typegen?: boolean | TypegenOptions;
   }
@@ -114,6 +127,23 @@ export namespace ConfigTypes {
      * @default '.vercube/routes.d.ts'
      */
     output?: string;
+  }
+
+  /**
+   * The certificate a server answers HTTPS with.
+   */
+  export interface HttpsOptions {
+    /**
+     * Path to the private key in PEM format, relative to the working
+     * directory, or the key itself.
+     */
+    key: string;
+
+    /**
+     * Path to the certificate in PEM format, relative to the working
+     * directory, or the certificate itself.
+     */
+    cert: string;
   }
 
   /**
@@ -143,21 +173,12 @@ export namespace ConfigTypes {
     reusePort?: boolean;
 
     /**
-     * HTTPS configuration options.
+     * Serves HTTPS in place of HTTP, with this certificate. Leave it out behind
+     * a proxy or a platform that ends the encrypted connection itself.
+     *
+     * @default false
      */
-    https?:
-      | false
-      | {
-          /**
-           * Path to the SSL key file.
-           */
-          key: string;
-
-          /**
-           * Path to the SSL certificate file.
-           */
-          cert: string;
-        };
+    https?: false | HttpsOptions;
 
     /**
      * Maximum request body size in bytes read by `@Body()`. Larger bodies are
@@ -185,13 +206,157 @@ export namespace ConfigTypes {
   }
 
   /**
+   * Which origins a browser may call the application from. `'*'` is every
+   * origin. A string is one origin, written as the browser sends it: scheme,
+   * host and port, no path and no trailing slash (`https://app.example.com`).
+   * A `RegExp` is tested against the origin, an array allows any of its
+   * entries, and a function decides per request; it must answer without
+   * awaiting anything. It gets the header as the client sent it, which may be
+   * `null` as text or no URL at all. Anything but `true`, an error included,
+   * means the origin is not allowed.
+   */
+  export type CorsOrigin = '*' | string | RegExp | (string | RegExp)[] | ((origin: string, request: Request) => boolean);
+
+  /**
+   * Cross-origin resource sharing: what the application tells a browser about
+   * calls from a page of another origin.
+   */
+  export interface CorsOptions {
+    /**
+     * The origins that may read responses.
+     *
+     * @default '*'
+     */
+    origin?: CorsOrigin;
+
+    /**
+     * The methods a preflight allows, as `Access-Control-Allow-Methods`.
+     *
+     * @default ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE']
+     */
+    methods?: string[];
+
+    /**
+     * The request headers a preflight allows, as `Access-Control-Allow-Headers`.
+     * Without it the preflight allows the headers it was asked about.
+     */
+    allowedHeaders?: string[];
+
+    /**
+     * The response headers a script may read besides the safe ones, as
+     * `Access-Control-Expose-Headers`.
+     */
+    exposedHeaders?: string[];
+
+    /**
+     * Whether the browser may send cookies and HTTP authentication, and show
+     * the response of a request that did. Cannot be combined with
+     * `origin: '*'`: browsers refuse that pair.
+     *
+     * @default false
+     */
+    credentials?: boolean;
+
+    /**
+     * How long a browser may reuse the answer of a preflight, in seconds, as
+     * `Access-Control-Max-Age`. Without it the browser uses its own default.
+     */
+    maxAge?: number;
+  }
+
+  /**
+   * Headers that tell a browser to be stricter with the responses of the
+   * application. Every option takes `false` to leave its header out.
+   */
+  export interface SecurityHeadersOptions {
+    /**
+     * `X-Content-Type-Options: nosniff`: the browser uses the declared
+     * `Content-Type` and does not guess another one from the body.
+     *
+     * @default true
+     */
+    contentTypeOptions?: boolean;
+
+    /**
+     * `X-Frame-Options`: whether a page may show a response in a frame.
+     * `'DENY'` for no page, `'SAMEORIGIN'` for pages of the same origin.
+     *
+     * @default 'DENY'
+     */
+    frameOptions?: 'DENY' | 'SAMEORIGIN' | false;
+
+    /**
+     * `Referrer-Policy`: how much of the address of a page is sent along with
+     * the requests it makes.
+     *
+     * @default 'no-referrer'
+     */
+    referrerPolicy?:
+      | 'no-referrer'
+      | 'no-referrer-when-downgrade'
+      | 'origin'
+      | 'origin-when-cross-origin'
+      | 'same-origin'
+      | 'strict-origin'
+      | 'strict-origin-when-cross-origin'
+      | 'unsafe-url'
+      | false;
+
+    /**
+     * `Cross-Origin-Resource-Policy`: which pages may embed a response with a
+     * tag such as `<img>` or `<script>`. It does not affect `fetch()` calls
+     * allowed by CORS. Set `'cross-origin'` for files other sites embed.
+     *
+     * @default 'same-origin'
+     */
+    crossOriginResourcePolicy?: 'same-origin' | 'same-site' | 'cross-origin' | false;
+
+    /**
+     * `Strict-Transport-Security`: the browser uses HTTPS for the host from
+     * now on. Sent only to a request that came over HTTPS, directly or
+     * through a proxy that says so in `X-Forwarded-Proto`. It covers the whole
+     * host, so `@SecurityHeaders()` on a route of an application that has the
+     * setting off sends it only when it names this option.
+     *
+     * @default { maxAge: 15552000, includeSubDomains: true }
+     */
+    strictTransportSecurity?:
+      | {
+          /** Seconds the browser remembers it. @default 15552000 (180 days) */
+          maxAge?: number;
+          /** Whether it covers every subdomain. @default true */
+          includeSubDomains?: boolean;
+          /**
+           * Asks for the browsers' preload list; read hstspreload.org first.
+           * The list wants a `maxAge` of at least 31536000 and `includeSubDomains`.
+           *
+           * @default false
+           */
+          preload?: boolean;
+        }
+      | false;
+
+    /**
+     * `Content-Security-Policy`, as the header text or by directive:
+     * `{ 'default-src': ["'none'"], 'frame-ancestors': "'none'" }`. A directive
+     * set to `true` is sent without sources, one set to `false` is left out.
+     * `defaultSrc` is taken for `default-src`.
+     * Not sent by default: a policy has to fit what the application serves.
+     *
+     * @default false
+     */
+    contentSecurityPolicy?: string | Record<string, string | string[] | boolean | undefined> | false;
+  }
+
+  /**
    * Graceful shutdown options, used by `app.close()`.
    */
   export interface ShutdownOptions {
     /**
      * Close the application on these process signals and exit once it is
      * closed, `true` meaning `SIGTERM` and `SIGINT`. A second signal exits
-     * right away.
+     * right away. With a list, a signal left out of it ends the process at
+     * once, as it does for any Node process that does not listen for it.
      * @default true when `health` is on, false otherwise
      */
     handleSignals?: boolean | string[];
@@ -213,6 +378,55 @@ export namespace ConfigTypes {
      * @default 5000 when `health` is on, 0 otherwise
      */
     drainDelay?: number;
+  }
+
+  /** A content coding a response can be compressed with. */
+  export type CompressionEncoding = 'br' | 'gzip' | 'deflate' | 'zstd';
+
+  /**
+   * Response compression settings.
+   */
+  export interface CompressionOptions {
+    /**
+     * The encodings to offer, most preferred first. The client's
+     * `Accept-Encoding` decides among them, and the order here settles a tie.
+     * One the runtime cannot produce is left out.
+     *
+     * @default ['br', 'gzip', 'deflate']
+     */
+    encodings?: CompressionEncoding[];
+
+    /**
+     * Smallest body, in bytes, that is compressed.
+     *
+     * @default 1024
+     */
+    threshold?: number;
+
+    /**
+     * Compression level, one for every encoding or one per encoding. Brotli
+     * takes 0 to 11, gzip and deflate 0 to 9, Zstandard 1 to 22.
+     *
+     * @default { br: 4, gzip: 6, deflate: 6, zstd: 3 }
+     */
+    level?: number | Partial<Record<CompressionEncoding, number>>;
+
+    /**
+     * Compresses streamed responses too: `@Stream()`, `@Sse()` and a returned
+     * `ReadableStream`. Every chunk is flushed as it is written, so nothing
+     * is held back. A route decides for itself with `@Compression({ streams })`.
+     *
+     * @default false
+     */
+    streams?: boolean;
+
+    /**
+     * Serves `file.br` or `file.gz` next to a static file when the client
+     * accepts it, instead of compressing the file on every request.
+     *
+     * @default true
+     */
+    precompressed?: boolean;
   }
 
   /**
@@ -253,6 +467,35 @@ export namespace ConfigTypes {
      * @default true
      */
     requestContext?: boolean;
+
+    /**
+     * Compresses responses for clients that ask for it with `Accept-Encoding`.
+     * `true` uses the defaults: Brotli, gzip and deflate for bodies of 1 KB
+     * and more.
+     *
+     * @default false
+     */
+    compression?: boolean | CompressionOptions;
+
+    /**
+     * Answers CORS preflights and adds the CORS headers to every response,
+     * error responses and unmatched paths included. `true` allows every origin
+     * without credentials. A route changes it or opts out with `@Cors()`.
+     *
+     * @default false
+     */
+    cors?: boolean | CorsOptions;
+
+    /**
+     * Adds security headers to every response, error responses and unmatched
+     * paths included. `true` sends `X-Content-Type-Options`, `X-Frame-Options`,
+     * `Referrer-Policy`, `Cross-Origin-Resource-Policy` and, over HTTPS,
+     * `Strict-Transport-Security`. A header the response already has is kept.
+     * A route changes it or opts out with `@SecurityHeaders()`.
+     *
+     * @default false
+     */
+    securityHeaders?: boolean | SecurityHeadersOptions;
 
     /**
      * OpenTelemetry instrumentation, provided by `@vercube/telemetry`.

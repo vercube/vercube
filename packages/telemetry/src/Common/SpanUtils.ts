@@ -19,6 +19,8 @@ const SERVER_ERROR_STATUS = 500;
  * @param fn - The work to trace
  * @param onSettle - Called with the outcome just before the span ends. Returning a
  *   promise keeps the span open until it settles, without extending its duration.
+ * @param onDefer - Called when `onSettle` keeps the span open, with a promise that
+ *   resolves once it has ended. A span that is still open is not in a flush.
  * @returns Whatever `fn` returned
  */
 export function runInSpan<T>(
@@ -28,6 +30,7 @@ export function runInSpan<T>(
   parent: Context,
   fn: (span: Span) => T,
   onSettle?: (span: Span, value: unknown, error: unknown) => void | Promise<void>,
+  onDefer?: (ended: Promise<void>) => void,
 ): T {
   const span = tracer.startSpan(name, options, parent);
 
@@ -46,10 +49,12 @@ export function runInSpan<T>(
     if (pending !== undefined) {
       const endTime = Date.now();
 
-      void pending.then(
+      const ended = pending.then(
         () => span.end(endTime),
         () => span.end(endTime),
       );
+
+      onDefer?.(ended);
 
       return;
     }
@@ -63,6 +68,7 @@ export function runInSpan<T>(
     try {
       result = fn(span);
     } catch (error) {
+      // bare-error: stands in for a thrown `null` or `undefined` on the span, the value itself is rethrown
       settle(undefined, error ?? new Error('Unknown error'));
       throw error;
     }
@@ -74,6 +80,7 @@ export function runInSpan<T>(
           return value;
         },
         (error: unknown) => {
+          // bare-error: stands in for a rejection with `null` or `undefined` on the span, the value itself is rethrown
           settle(undefined, error ?? new Error('Unknown error'));
           throw error;
         },

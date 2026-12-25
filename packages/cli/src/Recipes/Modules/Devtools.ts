@@ -9,9 +9,13 @@ export const devtoolsRecipe = defineRecipe({
   apply: ({ project }) => {
     // a dependency, not a devDependency: vercube.config.ts imports it at runtime
     project.addDependencies({ '@vercube/devtools': 'latest' });
-    // on in development; in production it only mounts with a token
-    project.addPlugin({ name: 'DevtoolsPlugin', from: '@vercube/devtools', options: '{ token: process.env.DEVTOOLS_TOKEN }' });
-    project.addEnv({ DEVTOOLS_TOKEN: '' }, 'Devtools: needed to open them in production');
+    // on in development; in production only once a token is set
+    project.addPlugin({
+      name: 'DevtoolsPlugin',
+      from: '@vercube/devtools',
+      options: '{ enabled: process.env.DEVTOOLS_TOKEN ? true : undefined, token: process.env.DEVTOOLS_TOKEN }',
+    });
+    project.addEnv({ DEVTOOLS_TOKEN: '' }, 'Devtools: set it to open them in production');
     project.note('Devtools at /_devtools');
   },
 });

@@ -1,9 +1,13 @@
-import { Container, Init, Inject, InjectOptional } from '@vercube/di';
+import { Container, Destroy, Init, Inject, InjectOptional } from '@vercube/di';
 import { Logger } from '@vercube/logger';
 import { traceOperation } from '../Common/Instrument';
-import { StorageError } from '../Errors/StorageError';
+import { StorageErrors } from '../Errors/Catalog';
 import { Storage } from './Storage';
+import type { StorageError } from '../Errors/StorageError';
 import type { StorageTypes } from '../Types/StorageTypes';
+
+/** Milliseconds between two attempts to initialize a mount that failed. */
+const RETRY_DELAY = 1000;
 
 /**
  * Manages multiple storage instances and provides a unified interface for storage operations.
@@ -37,15 +41,31 @@ export class StorageManager {
   protected fStorages: Map<string, StorageTypes.Storages> = new Map();
 
   /**
-   * Mounts whose storage failed to initialize, with the error every operation on them rethrows
+   * Mounts whose storage failed to initialize, with the error operations on them
+   * rethrow until a later attempt succeeds
    */
   protected fFailed: Map<string, StorageError> = new Map();
+
+  /**
+   * When each failed mount may be initialized again, `Infinity` while an attempt runs
+   */
+  protected fRetryAt: Map<string, number> = new Map();
+
+  /**
+   * Whether the drivers were closed, after which nothing may open them again
+   */
+  protected fClosed: boolean = false;
 
   /**
    * Whether the mounts present at container flush have been initialized; later
    * mounts are initialized as they are mounted
    */
   protected fInitialized: boolean = false;
+
+  /**
+   * Mounts already warned about a non-atomic increment
+   */
+  protected fNonAtomicWarned: Set<string> = new Set();
 
   /**
    * Mounts a new storage instance with the specified name
@@ -58,9 +78,16 @@ export class StorageManager {
   public async mount<T extends Storage<unknown>>({ name, storage, initOptions, health }: StorageTypes.Mount<T>): Promise<void> {
     const mountName = name ?? 'default';
     const instance = this.gContainer.resolve(storage);
+    const previous = this.fStorages.get(mountName)?.storage;
+
+    // the driver mounted before under the name may hold a connection nobody else can close
+    if (previous) {
+      await this.closeDriver(mountName, previous);
+    }
 
     this.fStorages.set(mountName, { storage: instance, initOptions });
     this.fFailed.delete(mountName);
+    this.fRetryAt.delete(mountName);
     this.registerHealthCheck(mountName, instance, health);
 
     // the storages present at startup are initialized by init(), a later one here
@@ -126,6 +153,7 @@ export class StorageManager {
           size,
           keys: keys ? keys.slice(0, maxKeys) : null,
           truncated,
+          atomicIncrement: this.isAtomic(name),
         };
       }),
     );
@@ -177,6 +205,64 @@ export class StorageManager {
       const storageInstance = this.requireStorage(storage, 'setItem');
       await storageInstance.setItem<T, U>(key, value, options);
     });
+  }
+
+  /**
+   * Adds to a numeric counter and returns the new value.
+   *
+   * Atomic when the driver implements `increment` (memory, Redis). Any other
+   * driver gets a read followed by a write, which two instances can interleave
+   * (a warning is logged once per mount), and every write sets the expiry again.
+   * Not traced, because it sits on hot
+   * paths such as rate limiting where a span per request costs more than the call.
+   *
+   * @param {StorageTypes.Increment} params - Parameters of the increment
+   * @param {string} [params.storage] - Name of the storage, defaults to 'default'
+   * @param {string} params.key - Counter key
+   * @param {number} [params.by] - Amount added, 1 when omitted
+   * @param {number} [params.ttl] - Seconds until a counter this call creates expires
+   * @returns {Promise<number>} The value after the increment
+   * @throws {StorageError} When the mount does not exist or failed to initialize
+   */
+  public async increment({ storage, key, by = 1, ttl }: StorageTypes.Increment): Promise<number> {
+    const storageInstance = this.requireStorage(storage, 'increment');
+
+    if (!Number.isFinite(by)) {
+      throw StorageErrors.INCREMENT_INVALID({ key, by, mount: storage ?? 'default' });
+    }
+
+    if (typeof storageInstance.increment === 'function') {
+      return storageInstance.increment(key, { by, ttl });
+    }
+
+    const name = storage ?? 'default';
+
+    if (!this.fNonAtomicWarned.has(name)) {
+      this.fNonAtomicWarned.add(name);
+      this.gLogger?.warn(
+        'Vercube/StorageManager::increment',
+        `Storage "${name}" has no atomic increment: counters are read and written separately and can lose updates across instances`,
+      );
+    }
+
+    const current = Number((await storageInstance.getItem<number>(key)) ?? 0);
+    const next = (Number.isFinite(current) ? current : 0) + by;
+
+    // A plain write cannot keep the old expiry, so it is set again on every
+    // write: later than an atomic driver would expire the key, never immortal.
+    await storageInstance.setItem<number, StorageTypes.WriteOptions>(key, next, ttl ? { ttl } : undefined);
+
+    return next;
+  }
+
+  /**
+   * Tells whether a mount increments counters atomically.
+   *
+   * @param {string} [name] - Name of the mount, `default` when omitted
+   * @returns {boolean} True when the driver implements `increment`
+   */
+  public isAtomic(name: string = 'default'): boolean {
+    return typeof this.getStorage(name)?.increment === 'function';
   }
 
   /**
@@ -244,7 +330,7 @@ export class StorageManager {
    */
   public async ping(name: string = 'default'): Promise<void> {
     if (!this.fInitialized) {
-      throw new StorageError(`Storage "${name}" is not initialized yet`, 'ping', undefined, { mount: name });
+      throw StorageErrors.NOT_INITIALIZED({ name });
     }
 
     await this.requireStorage(name, 'ping').ping?.();
@@ -300,8 +386,36 @@ export class StorageManager {
   }
 
   /**
-   * Initializes a mounted storage. A failure is logged and recorded, so every
-   * later operation on the mount fails with it instead of hitting a broken driver.
+   * Closes every mounted driver that holds something to release, such as a
+   * connection. Called once when the application shuts down; a driver that
+   * fails to close is logged and does not stop the others.
+   * @returns {Promise<void>} Resolves once every driver was closed
+   */
+  @Destroy()
+  public async close(): Promise<void> {
+    this.fClosed = true;
+
+    await Promise.all([...this.fStorages.entries()].map(([name, { storage }]) => this.closeDriver(name, storage)));
+  }
+
+  /**
+   * Closes one driver, logging a failure instead of throwing it.
+   * @param {string} name - Name of the mount
+   * @param {Storage} storage - The driver
+   * @returns {Promise<void>} Resolves once closed or failed
+   * @protected
+   */
+  protected async closeDriver(name: string, storage: Storage): Promise<void> {
+    try {
+      await storage.close?.();
+    } catch (error) {
+      this.gLogger?.error('Vercube/StorageManager::close', StorageErrors.CLOSE_FAILED({ name, cause: error }));
+    }
+  }
+
+  /**
+   * Initializes a mounted storage. A failure is logged and recorded, so later
+   * operations on the mount fail with it instead of hitting a broken driver.
    * @param {string} name - Name of the mount
    * @param {Storage} storage - The storage to initialize
    * @param {unknown} initOptions - Options to initialize it with
@@ -313,13 +427,56 @@ export class StorageManager {
     try {
       await storage?.initialize(initOptions as never);
     } catch (error) {
-      const failure = new StorageError(`Failed to initialize storage "${name}"`, 'initialize', error as Error, { mount: name });
+      const failure = StorageErrors.INIT_FAILED({ name, cause: error });
 
       this.fFailed.set(name, failure);
+      this.fRetryAt.set(name, Date.now() + RETRY_DELAY);
       this.gLogger?.error('Vercube/StorageManager::init', failure);
 
       throw failure;
     }
+  }
+
+  /**
+   * Initializes a failed mount again in the background, so a backend that was
+   * down while the application started does not disable the mount until the next
+   * restart. Driven by use, one attempt at a time; the failure was logged once,
+   * so only the recovery is.
+   * @param {string} name - Name of the failed mount
+   * @returns {Promise<void>} Resolves once the attempt ended, never rejects
+   * @protected
+   */
+  protected async retryMount(name: string): Promise<void> {
+    const mount = this.fStorages.get(name);
+
+    if (!mount || this.fClosed || Date.now() < (this.fRetryAt.get(name) ?? 0)) {
+      return;
+    }
+
+    this.fRetryAt.set(name, Infinity);
+
+    // the mount may have been replaced, or the manager closed, during the attempt
+    const isCurrent = (): boolean => !this.fClosed && this.fStorages.get(name) === mount;
+
+    try {
+      await mount.storage.initialize(mount.initOptions as never);
+    } catch {
+      if (isCurrent()) {
+        this.fRetryAt.set(name, Date.now() + RETRY_DELAY);
+      }
+
+      return;
+    }
+
+    if (!isCurrent()) {
+      await this.closeDriver(name, mount.storage);
+
+      return;
+    }
+
+    this.fFailed.delete(name);
+    this.fRetryAt.delete(name);
+    this.gLogger?.info('Vercube/StorageManager::init', `Storage "${name}" is available again`);
   }
 
   /**
@@ -335,13 +492,15 @@ export class StorageManager {
     const failure = this.fFailed.get(name);
 
     if (failure) {
+      void this.retryMount(name);
+
       throw failure;
     }
 
     const storage = this.getStorage(name);
 
     if (!storage) {
-      throw new StorageError(`Storage "${name}" is not mounted`, operation, undefined, { mount: name });
+      throw StorageErrors.NOT_MOUNTED({ name, operation, metadata: { mount: name } });
     }
 
     return storage;

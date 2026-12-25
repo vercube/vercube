@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'pathe';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Project } from '../../src/Recipes/Project';
@@ -46,8 +46,138 @@ describe('Project', () => {
 
   it('should refuse a package that is not a Vercube app', () => {
     expect(() => project({ 'package.json': JSON.stringify({ name: 'other', dependencies: { express: '^5.0.0' } }) })).toThrow(
-      'package.json does not depend on @vercube/core',
+      'package.json depends on neither vercube nor @vercube/core',
     );
+  });
+
+  it('should take a package that lists @vercube/core as a peer or as optional for a Vercube app, like the build does', () => {
+    for (const field of ['peerDependencies', 'optionalDependencies']) {
+      const app = project({ 'package.json': JSON.stringify({ name: 'app', [field]: { '@vercube/core': '^1.5.0' } }) });
+
+      expect(app.layout).toBe('api');
+    }
+  });
+
+  describe('in an application that depends on vercube', () => {
+    /** The api template with `vercube` in it: on its own, or next to the scoped packages. */
+    const umbrella = (dependencies: Record<string, string>, installed?: Record<string, unknown>): Project =>
+      project({
+        'package.json': JSON.stringify({ name: 'app', dependencies }),
+        'node_modules/vercube/package.json': installed ? JSON.stringify({ name: 'vercube', ...installed }) : null,
+      });
+    const BOTH = { vercube: '^1.6.0', '@vercube/core': '^1.6.0', '@vercube/di': '^1.6.0' };
+    const dependencies = (app: Project): Record<string, string> => JSON.parse(read(app, 'package.json')).dependencies;
+
+    it('should refuse one that lists vercube without @vercube/core, and say what to do instead', () => {
+      // it was taken, before, and the scoped packages its files import were listed next to
+      // a range of vercube: one in-range update of vercube later, two copies of core
+      for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+        const refused = (): Project =>
+          project({ 'package.json': JSON.stringify({ name: 'app', [field]: { vercube: '^1.6.0' } }) });
+
+        expect(refused).toThrow(RecipeError);
+        expect(refused).toThrow(
+          'package.json depends on vercube without @vercube/core, and recipes do not support that yet. The modules are already installed with vercube: import them as vercube/<module>.',
+        );
+      }
+    });
+
+    it('should name the package.json of the application it refuses', () => {
+      const lone = JSON.stringify({ name: 'api', dependencies: { vercube: '^1.6.0' } });
+
+      expect(() => project({ 'apps/api/package.json': lone })).toThrow('apps/api/package.json depends on vercube without');
+    });
+
+    it('should take one that lists both names', () => {
+      expect(umbrella(BOTH).layout).toBe('api');
+    });
+
+    it('should pin a module to the version vercube is installed at, not to the version of the CLI', () => {
+      // the CLI is an optional peer with a range: 1.5.0 here, next to a vercube resolved to 1.6.1
+      const app = umbrella(BOTH, { version: '1.6.1' });
+
+      expect(app.version).toBe('1.6.1');
+
+      app.addDependencies({ '@vercube/queue': 'latest', bullmq: '^6.0.0' });
+
+      // the version of queue that vercube brings, so one copy of it in the project
+      expect(dependencies(app)).toEqual({ ...BOTH, '@vercube/queue': '1.6.1', bullmq: '^6.0.0' });
+    });
+
+    it('should pin a development dependency to the version of vercube', () => {
+      const app = umbrella(BOTH, { version: '1.6.1' });
+
+      app.addDependencies({ '@vercube/testing': 'latest' }, { dev: true });
+
+      expect(JSON.parse(read(app, 'package.json')).devDependencies).toEqual({ '@vercube/testing': '1.6.1' });
+    });
+
+    it('should follow the range of vercube while it is not installed, and the CLI for a path or a link', () => {
+      const ranged = umbrella(BOTH);
+      const linked = umbrella({ ...BOTH, vercube: 'workspace:*' });
+
+      ranged.addDependencies({ '@vercube/queue': 'latest' });
+      linked.addDependencies({ '@vercube/queue': 'latest' });
+
+      // the same range resolves to the same release: the packages are published together
+      expect(dependencies(ranged)['@vercube/queue']).toBe('^1.6.0');
+      expect(dependencies(linked)['@vercube/queue']).toBe('1.5.0');
+    });
+
+    it('should add nothing but what a recipe asks for: the packages a written file imports are not listed', () => {
+      const app = umbrella({ vercube: '^1.6.0', '@vercube/core': '^1.6.0' }, { version: '1.6.1' });
+
+      app.createFile(
+        'src/controller/JobsController.ts',
+        "import { Controller } from '@vercube/core';\nimport { Inject } from '@vercube/di';\nimport type { QueueTypes } from '@vercube/queue';\n",
+      );
+
+      expect(dependencies(app)).toEqual({ vercube: '^1.6.0', '@vercube/core': '^1.6.0' });
+      expect(app.summary.dependencies).toEqual([]);
+    });
+  });
+
+  it('should keep the version of the CLI and add nothing on its own in a project of scoped packages', () => {
+    const api = project({ 'node_modules/vercube/package.json': JSON.stringify({ name: 'vercube', version: '9.9.9' }) });
+
+    expect(api.version).toBe('1.5.0');
+
+    api.createFile('src/services/Logs.ts', "import { Logger } from '@vercube/logger';\n");
+    api.addDependencies({ '@vercube/queue': 'latest' });
+
+    const pkg = JSON.parse(read(api, 'package.json'));
+
+    expect(pkg.dependencies['@vercube/queue']).toBe('1.5.0');
+    expect(pkg.dependencies['@vercube/logger']).toBeUndefined();
+  });
+
+  describe('rollback', () => {
+    it('should remove the directories it created for the files it takes back', () => {
+      const api = project();
+
+      api.createFile('src/jobs/email/EmailJobs.ts', 'export class EmailJobs {}\n');
+      api.createFile('src/jobs/Index.ts', 'export {};\n');
+      api.createFile('src/controller/JobsController.ts', 'export {};\n');
+
+      expect(api.rollback()).toEqual([]);
+
+      // the files went before as well; `src/jobs` and `src/jobs/email` stayed, empty
+      expect(existsSync(join(api.root, 'src/jobs'))).toBe(false);
+      // a directory that was there is not this project's to remove
+      expect(existsSync(join(api.root, 'src/controller/FooController.ts'))).toBe(true);
+    });
+
+    it('should keep a directory it created once something else is in it', () => {
+      const api = project();
+
+      api.createFile('src/jobs/email/EmailJobs.ts', 'export class EmailJobs {}\n');
+      writeFileSync(join(api.root, 'src/jobs/Mine.ts'), 'export {};\n');
+
+      expect(api.rollback()).toEqual([]);
+
+      expect(existsSync(join(api.root, 'src/jobs/email'))).toBe(false);
+      expect(readFileSync(join(api.root, 'src/jobs/Mine.ts'), 'utf8')).toBe('export {};\n');
+    });
   });
 
   it('should refuse a file outside the application', () => {
@@ -137,6 +267,32 @@ describe('Project', () => {
       expect(compose).toContain('image: redis:7-alpine');
       expect(compose).not.toContain('redis:6');
       expect(api.summary.services).toEqual(['redis']);
+    });
+
+    it('should create docker-compose.yml, or use the compose file there is', () => {
+      const fresh = project();
+
+      fresh.addComposeService('redis', { image: 'redis:7-alpine' });
+      expect(read(fresh, 'docker-compose.yml')).toBe('services:\n  redis:\n    image: redis:7-alpine\n');
+
+      const api = project({ 'compose.yaml': 'services:\n  db:\n    image: postgres\n' });
+
+      api.addComposeService('redis', { image: 'redis:7-alpine' });
+      expect(read(api, 'compose.yaml')).toContain('  redis:\n    image: redis:7-alpine\n');
+      expect(existsSync(join(api.root, 'docker-compose.yml'))).toBe(false);
+    });
+
+    it('should leave a file it cannot edit alone, and say what to add', () => {
+      const source = 'services:\n  db:\n    ports: !reset []\n';
+      const api = project({ 'docker-compose.yml': source });
+
+      api.addComposeService('redis', { image: 'redis:7-alpine', ports: ['6379:6379'] });
+
+      expect(read(api, 'docker-compose.yml')).toBe(source);
+      expect(api.summary.services).toEqual([]);
+      expect(api.summary.notes).toEqual([
+        'Add this service to docker-compose.yml, which could not be edited: redis: {"image":"redis:7-alpine","ports":["6379:6379"]}',
+      ]);
     });
   });
 
@@ -328,6 +484,50 @@ describe('Project', () => {
       const api = project({ 'src/index.ts': 'export {};\n' });
 
       expect(() => api.addToEntry('init();', { position: 'before-create-app' })).toThrow('Could not find the createApp() call');
+    });
+  });
+
+  describe('setDefaultExport', () => {
+    it('should replace the default export of the entry and drop an import it leaves unused', () => {
+      const api = project();
+      const code = 'const worker: CloudflareHandler = toServerlessHandler(app);\n\nexport default worker;';
+      const options = {
+        imports: {
+          toServerlessHandler: '@vercube/serverless/cloudflare',
+          CloudflareHandler: { from: '@vercube/serverless/cloudflare', type: true },
+        },
+        unused: ['RequestHandler', 'createApp'],
+      };
+
+      api.setDefaultExport(code, options);
+      api.setDefaultExport(code, options);
+
+      const entry = read(api, 'src/index.ts');
+
+      expect(entry.match(/export default/g)).toHaveLength(1);
+      expect(entry.trimEnd().endsWith('export default worker;')).toBe(true);
+      expect(entry).not.toContain('app.fetch.bind(app)');
+      expect(entry).not.toContain('RequestHandler');
+      // still called, so its import stays
+      expect(entry).toContain('createApp');
+      expect(entry).toContain("import { toServerlessHandler } from '@vercube/serverless/cloudflare'");
+    });
+
+    it('should refuse to replace a default export that is more than the template handler', () => {
+      const api = project({
+        'src/index.ts': 'const app = await createApp();\nexport default { fetch: app.fetch.bind(app), websocket: {} };\n',
+      });
+
+      expect(() => api.setDefaultExport('export default worker;')).toThrow('already has a default export');
+      expect(read(api, 'src/index.ts')).toContain('websocket');
+    });
+
+    it('should add a default export to an entry that has none', () => {
+      const api = project({ 'src/index.ts': 'const app = await createApp();\n' });
+
+      api.setDefaultExport('export default app;');
+
+      expect(read(api, 'src/index.ts').trimEnd().endsWith('export default app;')).toBe(true);
     });
   });
 

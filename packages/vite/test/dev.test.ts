@@ -1,3 +1,6 @@
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const scanProject = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
@@ -42,7 +45,7 @@ vi.mock('vite', async (importOriginal) => {
   };
 });
 
-import { configureViteDevServer, createFetchableDevEnvironment, FetchableDevEnvironment } from '../src/dev';
+import { configureViteDevServer, createFetchableDevEnvironment, FetchableDevEnvironment, watchRouteTypes } from '../src/dev';
 import { VERCUBE_ENV } from '../src/types';
 import type { VercubePluginContext } from '../src/types';
 
@@ -280,5 +283,61 @@ describe('configureViteDevServer', () => {
 
     await middleware({ url: '/api/hello' }, res, next);
     expect(dispatchFetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe('watchRouteTypes', () => {
+  let root: string;
+
+  /** The plugin context of a project that lists the given packages, and what the worker would be asked to report to. */
+  function project(dependencies: Record<string, string>, typegen?: boolean) {
+    const onMessage = vi.fn();
+
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies }));
+
+    const context = ctx({ root, pluginConfig: { typegen }, _envRunner: { onMessage } as any });
+
+    watchRouteTypes(context, { config: { logger: { warn: vi.fn(), info: vi.fn() } } } as any);
+
+    return { onMessage };
+  }
+
+  beforeEach(() => {
+    root = join(tmpdir(), `vercube-vite-dev-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'src/HelloController.ts'), `@Controller('/api/hello') export class HelloController {}`);
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('writes the route map of a project that lists vercube: in dev the application runs anyway', async () => {
+    const { onMessage } = project({ vercube: '1.6.0' });
+
+    expect(onMessage).toHaveBeenCalledTimes(1);
+
+    onMessage.mock.calls[0][0]({
+      type: 'vercube:routes',
+      routes: [
+        { id: 'GET /api/hello', method: 'GET', path: '/api/hello', controller: 'HelloController', handler: 'hello', args: [] },
+      ],
+      discovery: null,
+    });
+
+    await vi.waitFor(() =>
+      expect(readFileSync(join(root, '.vercube/routes.d.ts'), 'utf8')).toContain(
+        `import type { RouteDef } from 'vercube/client';`,
+      ),
+    );
+  });
+
+  it('listens for the routes of a project that lists @vercube/client', () => {
+    expect(project({ '@vercube/core': '1.6.0', '@vercube/client': '1.6.0' }).onMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays off without the client, and with typegen: false', () => {
+    expect(project({ '@vercube/core': '1.6.0' }).onMessage).not.toHaveBeenCalled();
+    expect(project({ vercube: '1.6.0' }, false).onMessage).not.toHaveBeenCalled();
   });
 });

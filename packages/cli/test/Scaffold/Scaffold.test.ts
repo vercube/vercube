@@ -117,8 +117,20 @@ describe('approveBuilds', () => {
 
     // the project's own denial wins
     expect(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')).toBe(
-      'packages:\n  - apps/*\nallowBuilds:\n  serverless: true\n  esbuild: false\n',
+      'packages:\n  - apps/*\nallowBuilds:\n  esbuild: false\n  serverless: true\n',
     );
+  });
+
+  it('should say what to add to a file it cannot edit', () => {
+    const root = temp();
+    const source = '{ "packages": ["apps/*"] }\n';
+
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), source);
+
+    expect(approveBuilds(root, ['serverless', '@parcel/watcher'])).toEqual([
+      'Add this to `allowBuilds` in pnpm-workspace.yaml, which could not be edited: serverless: true, "@parcel/watcher": true',
+    ]);
+    expect(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')).toBe(source);
   });
 
   it('should be written for pnpm projects only', async () => {

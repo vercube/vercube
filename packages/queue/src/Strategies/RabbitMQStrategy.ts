@@ -1,9 +1,9 @@
 import { InjectOptional } from '@vercube/di';
 import { Logger } from '@vercube/logger';
 import { connect } from 'amqplib';
+import { QueueErrors } from '../Errors/Catalog';
 import { QueueError } from '../Errors/QueueError';
 import { QueueStrategy } from '../Services/QueueStrategy';
-import { toQueueError } from '../Utils/Errors';
 import {
   ATTEMPT_HEADER,
   decodePayload,
@@ -64,7 +64,15 @@ interface RabbitConsumer {
   tag: string;
   active: number;
   stopping: boolean;
+  /** Set once nothing is delivered any more, which may happen before the consumer is installed. */
+  closed: boolean;
 }
+
+/** How long to wait before a consumer whose channel closed is started again; doubles with every attempt. */
+const RESTART_DELAY = 1000;
+
+/** The longest wait between two attempts to start a consumer again. */
+const MAX_RESTART_DELAY = 30_000;
 
 /**
  * RabbitMQ backed queue implementation.
@@ -109,8 +117,14 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
   /** The connection, recovering on its own unless recovery was turned off */
   private fConnection: ChannelModel | RecoveringChannelModel | null = null;
 
-  /** Channel every publish goes through */
+  /** Whether the broker is gone: set while a recovery is under way, and for good once there is none */
+  private fDisconnected: boolean = false;
+
+  /** Channel every publish goes through, null until the first one and again once it closed */
   private fPublishChannel: Channel | null = null;
+
+  /** The publish channel being opened, so jobs published together share one */
+  private fPublishOpening: Promise<Channel> | null = null;
 
   /** Running consumers, indexed by queue name */
   private fConsumers: Map<string, RabbitConsumer> = new Map();
@@ -130,8 +144,8 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
    */
   private fGeneration: number = 0;
 
-  /** Queues already asserted on the current connection */
-  private fAsserted: Set<string> = new Set();
+  /** Queues asserted on the current connection for publishing, or being asserted */
+  private fAsserted: Map<string, Promise<void>> = new Map();
 
   /**
    * RabbitMQ carries priorities and message counts, while attempts and delays
@@ -159,10 +173,11 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
    */
   public async initialize(options: RabbitMQStrategyOptions): Promise<void> {
     if (!options?.url) {
-      throw new QueueError('RabbitMQ needs a broker url', 'initialize', undefined, undefined, false);
+      throw QueueErrors.RABBITMQ_URL_MISSING();
     }
 
     this.fOptions = options;
+    this.fDisconnected = false;
 
     const recovery = options.recovery ?? true;
 
@@ -171,22 +186,35 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
         ? connect(options.url, { ...options.socketOptions, recovery: recovery === true ? {} : recovery })
         : connect(options.url, options.socketOptions));
     } catch (error) {
-      throw toQueueError(error, 'Failed to connect to RabbitMQ', 'initialize');
+      throw error instanceof QueueError ? error : QueueErrors.RABBITMQ_CONNECT_FAILED({ cause: error });
     }
 
-    this.fConnection.on('error', (error: Error) => {
+    const connection = this.fConnection;
+
+    connection.on('error', (error: Error) => {
       this.gLogger?.error('Vercube/RabbitMQStrategy::Connection failed', error);
     });
+
+    // the first one is followed by `connect`, the others by nothing
+    connection.on('disconnect', (error?: Error) => {
+      this.fDisconnected = true;
+      this.gLogger?.warn('Vercube/RabbitMQStrategy::Connection lost, waiting for the broker', error);
+    });
+    connection.on('reconnect-failed', (error: Error) => this.lost(connection, error));
+    connection.on('close', (error?: Error) => this.lost(connection, error));
 
     // A recovered connection starts from an empty topology, so assert everything
     // again. The consumer channels belonged to the dead connection, so they are
     // dropped and started again on the new one, otherwise the process stays up
     // with every consumer silently detached.
-    this.fConnection.on('connect', () => {
+    connection.on('connect', () => {
+      this.fDisconnected = false;
       this.fAsserted.clear();
       this.fPublishChannel = null;
+      this.fPublishOpening = null;
       this.fConsumers.clear();
       this.fGeneration++;
+      this.gLogger?.info('Vercube/RabbitMQStrategy::Connected again');
 
       // Read from what the application asked for rather than from what was
       // running, so a reconnect arriving while the previous one is still
@@ -208,10 +236,9 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
     const options = this.requireOptions('publish');
 
     try {
+      await this.assertQueue(request.queue);
+
       const channel = await this.publishChannel();
-
-      await this.assertQueue(channel, request.queue);
-
       const id = request.options.jobId ?? generateJobId();
       const written = channel.sendToQueue(request.queue, encodePayload(request.payload), {
         persistent: true,
@@ -230,7 +257,7 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
         await new Promise<void>((resolve, reject) => {
           const drained = (): void => settle();
           const failed = (channelError: Error): void => settle(channelError);
-          const closed = (): void => settle(new Error('The channel closed before the job was flushed'));
+          const closed = (): void => settle(QueueErrors.RABBITMQ_CHANNEL_CLOSED());
 
           // Whichever of the three arrives first wins. The two that did not fire
           // have to be taken off again: the publish channel is long lived, so a
@@ -255,10 +282,9 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
 
       return { id, queue: request.queue, job: request.job, strategy: this.transport };
     } catch (error) {
-      throw toQueueError(error, 'Failed to send job to RabbitMQ', 'publish', {
-        queue: request.queue,
-        job: request.job,
-      });
+      throw error instanceof QueueError
+        ? error
+        : QueueErrors.RABBITMQ_PUBLISH_FAILED({ cause: error, metadata: { queue: request.queue, job: request.job } });
     }
   }
 
@@ -291,7 +317,9 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
 
       this.fRequests.delete(request.queue);
 
-      throw toQueueError(error, 'Failed to consume RabbitMQ queue', 'consume', { queue: request.queue });
+      throw error instanceof QueueError
+        ? error
+        : QueueErrors.RABBITMQ_CONSUME_FAILED({ cause: error, metadata: { queue: request.queue } });
     }
 
     return {
@@ -310,21 +338,37 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
    */
   private async startConsumer(request: QueueTypes.ConsumeRequest, generation: number): Promise<boolean> {
     const options = this.requireOptions('consume');
-    const connection = this.requireConnection('consume');
-    const channel = await connection.createChannel();
+    const channel = await this.openChannel(this.requireConnection('consume'), (error) => {
+      this.gLogger?.error(`Vercube/RabbitMQStrategy::Channel consuming "${request.queue}" failed`, error);
+    });
 
     try {
-      await this.assertQueue(channel, request.queue);
+      // While the broker is away the channel only opens once it is back. The
+      // recovery has started this consumer then, and a second one would take
+      // messages only to hand them back.
+      if (generation !== this.fGeneration) {
+        await channel.close().catch(() => undefined);
+
+        return false;
+      }
+
+      await channel.assertQueue(request.queue, this.queueOptions());
       await channel.prefetch(options.prefetch ?? Math.max(1, request.concurrency));
 
       // Created before consuming and handed to every delivery: the backlog can
       // arrive before `consume()` resolves, and a message nobody could ack would
       // hold its prefetch slot forever.
-      const consumer: RabbitConsumer = { channel, tag: '', active: 0, stopping: false };
+      const consumer: RabbitConsumer = { channel, tag: '', active: 0, stopping: false, closed: false };
+
+      channel.once('close', () => {
+        consumer.closed = true;
+        this.consumerClosed(request, consumer);
+      });
 
       const reply = await channel.consume(request.queue, (message: ConsumeMessage | null) => {
         if (!message) {
           this.gLogger?.warn(`Vercube/RabbitMQStrategy::Consumer of "${request.queue}" was cancelled by the broker`);
+          this.consumerCancelled(request, consumer);
 
           return;
         }
@@ -347,6 +391,10 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
 
       this.fConsumers.set(request.queue, consumer);
 
+      if (consumer.closed) {
+        this.consumerClosed(request, consumer);
+      }
+
       return true;
     } catch (error) {
       // Nothing tracks this channel yet, and a recovery retries the whole thing,
@@ -358,23 +406,142 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
   }
 
   /**
-   * Starts a consumer again on a recovered connection.
-   *
-   * Failing here is reported rather than thrown: nothing is waiting on a
-   * recovery, and a queue that cannot be consumed again has to be visible.
+   * Starts a consumer again whose channel is gone while the connection stayed up,
+   * as RabbitMQ does when a job is not acknowledged within its `consumer_timeout`.
+   * The process would keep running with that queue silently left alone otherwise.
    *
    * @param {QueueTypes.ConsumeRequest} request - What the consumer was started with
-   * @param {number} generation - Connection being recovered onto
+   * @param {RabbitConsumer} consumer - Consumer whose channel closed
+   * @returns {void}
+   */
+  private consumerClosed(request: QueueTypes.ConsumeRequest, consumer: RabbitConsumer): void {
+    // stopped on purpose, or not installed yet
+    if (consumer.stopping || this.fConsumers.get(request.queue) !== consumer) {
+      return;
+    }
+
+    this.fConsumers.delete(request.queue);
+    this.scheduleRestart(request, this.fGeneration, 1);
+  }
+
+  /**
+   * Starts a consumer again that the broker cancelled, which it does when the
+   * queue was deleted or moved to another node. The channel stays open then, so
+   * it is closed here, once the jobs it still runs are settled.
+   *
+   * @param {QueueTypes.ConsumeRequest} request - What the consumer was started with
+   * @param {RabbitConsumer} consumer - Consumer that was cancelled
+   * @returns {void}
+   */
+  private consumerCancelled(request: QueueTypes.ConsumeRequest, consumer: RabbitConsumer): void {
+    // the queue may be gone, and a job sent to a missing queue is dropped silently
+    this.fAsserted.delete(request.queue);
+
+    consumer.closed = true;
+    this.consumerClosed(request, consumer);
+
+    void this.settled(consumer)
+      .then(() => consumer.channel.close())
+      .catch(() => undefined);
+  }
+
+  /**
+   * Waits for the jobs a consumer is still running.
+   *
+   * @param {RabbitConsumer} consumer - Consumer to wait for
+   * @returns {Promise<void>} Resolves once none is running
+   */
+  private async settled(consumer: RabbitConsumer): Promise<void> {
+    while (consumer.active > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  /**
+   * Starts a consumer again after a pause that grows with every attempt.
+   *
+   * @param {QueueTypes.ConsumeRequest} request - What the consumer was started with
+   * @param {number} generation - Connection it was running on
+   * @param {number} attempt - Which attempt this is, starting at one
+   * @returns {void}
+   */
+  private scheduleRestart(request: QueueTypes.ConsumeRequest, generation: number, attempt: number): void {
+    const timer = setTimeout(
+      () => {
+        const wanted = this.fRequests.get(request.queue) === request && !this.fConsumers.has(request.queue);
+
+        // When the whole connection went down, the recovery starts every consumer.
+        if (wanted && generation === this.fGeneration && !this.fDisconnected) {
+          void this.resume(request, generation, attempt);
+        }
+      },
+      Math.min(RESTART_DELAY * 2 ** (attempt - 1), MAX_RESTART_DELAY),
+    );
+
+    timer.unref?.();
+  }
+
+  /**
+   * Starts a consumer again, on a recovered connection or after its channel closed.
+   *
+   * Failing here is reported rather than thrown: nothing is waiting on it, and a
+   * queue that cannot be consumed again has to be visible. It is tried again
+   * later, as the queue is still meant to be consumed.
+   *
+   * @param {QueueTypes.ConsumeRequest} request - What the consumer was started with
+   * @param {number} generation - Connection the consumer is started on
+   * @param {number} [attempt] - How many attempts were made on this connection before
    * @returns {Promise<void>} Resolves once the consumer is running again, or once the failure was reported
    */
-  private async resume(request: QueueTypes.ConsumeRequest, generation: number): Promise<void> {
+  private async resume(request: QueueTypes.ConsumeRequest, generation: number, attempt: number = 0): Promise<void> {
     try {
       // A false return means the queue was stopped, or a newer connection took
       // over, in the time it took the broker to answer. Both are fine here.
       await this.startConsumer(request, generation);
     } catch (error) {
-      this.gLogger?.error(`Vercube/RabbitMQStrategy::Failed to consume "${request.queue}" again after a recovery`, error);
+      this.gLogger?.error(`Vercube/RabbitMQStrategy::Failed to consume "${request.queue}" again`, error);
+      this.scheduleRestart(request, generation, attempt + 1);
     }
+  }
+
+  /**
+   * Notes that the connection is gone and nothing will bring it back: recovery
+   * is off, or it ran out of attempts.
+   *
+   * @param {ChannelModel | RecoveringChannelModel} connection - Connection that closed
+   * @param {Error} [error] - Why it closed
+   * @returns {void}
+   */
+  private lost(connection: ChannelModel | RecoveringChannelModel, error?: Error): void {
+    // closed by `close()`
+    if (this.fConnection !== connection) {
+      return;
+    }
+
+    this.fDisconnected = true;
+    this.fConsumers.clear();
+    this.gLogger?.error('Vercube/RabbitMQStrategy::Connection lost, it is not opened again', error);
+  }
+
+  /**
+   * Opens a channel that reports its errors. amqplib throws the error of a
+   * channel nobody listens to, which closes the whole connection with it, and
+   * every job in progress is delivered a second time.
+   *
+   * @param {ChannelModel | RecoveringChannelModel} connection - Connection to open it on
+   * @param {(error: Error) => void} [report] - Told why the broker closed the channel; not needed where the call that
+   *   made it close is awaited, as that rejects with the same reason
+   * @returns {Promise<Channel>} The channel
+   */
+  private async openChannel(
+    connection: ChannelModel | RecoveringChannelModel,
+    report: (error: Error) => void = () => undefined,
+  ): Promise<Channel> {
+    const channel = await connection.createChannel();
+
+    channel.on('error', report);
+
+    return channel;
   }
 
   /**
@@ -385,7 +552,7 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
    * @throws {QueueError} When the queue cannot be inspected
    */
   public override async stats(queue: string): Promise<QueueTypes.QueueStats> {
-    const connection = this.requireConnection('stats');
+    const connection = this.requireBroker('stats');
 
     // On its own channel: RabbitMQ closes the channel with NOT_FOUND when the
     // queue does not exist, and the publish channel is shared, so asking about a
@@ -393,14 +560,14 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
     let channel: Channel | null = null;
 
     try {
-      channel = await connection.createChannel();
+      channel = await this.openChannel(connection);
 
       const info = await channel.checkQueue(queue);
       const consumer = this.fConsumers.get(queue);
 
       return { waiting: info.messageCount, active: consumer?.active ?? 0 };
     } catch (error) {
-      throw toQueueError(error, 'Failed to inspect RabbitMQ queue', 'stats', { queue });
+      throw error instanceof QueueError ? error : QueueErrors.RABBITMQ_STATS_FAILED({ cause: error, metadata: { queue } });
     } finally {
       await channel?.close().catch(() => undefined);
     }
@@ -413,12 +580,8 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
    * @throws {QueueError} When the strategy is not connected
    */
   public override async ping(): Promise<void> {
-    if (!this.fConnection) {
-      throw new QueueError('RabbitMQ strategy is not connected', 'ping', undefined, undefined, false);
-    }
-
     // opening a channel is a round trip to the broker, unlike reading a flag
-    const channel = await this.fConnection.createChannel();
+    const channel = await this.openChannel(this.requireBroker('ping'));
 
     await channel.close();
   }
@@ -439,6 +602,7 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
     const connection = this.fConnection;
 
     this.fPublishChannel = null;
+    this.fPublishOpening = null;
     this.fConnection = null;
     this.fAsserted.clear();
 
@@ -516,11 +680,7 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
 
     try {
       await consumer.channel.cancel(consumer.tag);
-
-      while (consumer.active > 0) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-
+      await this.settled(consumer);
       await consumer.channel.close();
     } catch (error) {
       this.gLogger?.warn(`Vercube/RabbitMQStrategy::Failed to stop the consumer of "${queue}"`, error);
@@ -529,37 +689,101 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
 
   /**
    * Returns the channel every publish goes through, opening it on first use and
-   * after a reconnection.
+   * again after the broker closed it.
    *
    * @returns {Promise<Channel>} The publish channel
    * @throws {QueueError} When the strategy is not connected
    */
   private async publishChannel(): Promise<Channel> {
-    if (!this.fPublishChannel) {
-      this.fPublishChannel = await this.requireConnection('publish').createChannel();
-
-      this.fPublishChannel.on('error', (error: Error) => {
-        this.gLogger?.error('Vercube/RabbitMQStrategy::Publish channel failed', error);
-      });
+    if (this.fPublishChannel) {
+      return this.fPublishChannel;
     }
 
-    return this.fPublishChannel;
+    const opening = (this.fPublishOpening ??= this.openPublishChannel(this.requireBroker('publish')));
+
+    try {
+      return await opening;
+    } finally {
+      if (this.fPublishOpening === opening) {
+        this.fPublishOpening = null;
+      }
+    }
   }
 
   /**
-   * Declares a queue once per connection.
+   * Opens the channel jobs are published on, and forgets it once it closes.
    *
-   * @param {Channel} channel - Channel to declare it on
-   * @param {string} queue - Queue to declare
-   * @returns {Promise<void>} Resolves once the queue exists
+   * @param {ChannelModel | RecoveringChannelModel} connection - Connection to open it on
+   * @returns {Promise<Channel>} The publish channel
    */
-  private async assertQueue(channel: Channel, queue: string): Promise<void> {
-    if (this.fAsserted.has(queue)) {
-      return;
+  private async openPublishChannel(connection: ChannelModel | RecoveringChannelModel): Promise<Channel> {
+    const channel = await this.openChannel(connection, (error) => {
+      this.gLogger?.error('Vercube/RabbitMQStrategy::Publish channel failed', error);
+    });
+
+    channel.once('close', () => {
+      if (this.fPublishChannel === channel) {
+        this.fPublishChannel = null;
+      }
+    });
+
+    // closed while the channel was opening: the connection takes it along
+    if (this.fConnection === connection) {
+      this.fPublishChannel = channel;
     }
 
-    await channel.assertQueue(queue, { durable: true, ...this.fOptions?.queueOptions });
-    this.fAsserted.add(queue);
+    return channel;
+  }
+
+  /**
+   * Declares a queue jobs are published to, once per connection.
+   *
+   * On a channel of its own: RabbitMQ closes the channel when the queue exists
+   * with other arguments, and on the shared publish channel that would fail the
+   * jobs of every other queue.
+   *
+   * @param {string} queue - Queue to declare
+   * @returns {Promise<void>} Resolves once the queue exists
+   * @throws {Error} When the broker refuses the queue
+   */
+  private async assertQueue(queue: string): Promise<void> {
+    const known = this.fAsserted.get(queue);
+
+    if (known) {
+      return known;
+    }
+
+    const asserting = (async () => {
+      const channel = await this.openChannel(this.requireBroker('publish'));
+
+      try {
+        await channel.assertQueue(queue, this.queueOptions());
+      } finally {
+        await channel.close().catch(() => undefined);
+      }
+    })();
+
+    this.fAsserted.set(queue, asserting);
+
+    try {
+      await asserting;
+    } catch (error) {
+      // asked again by the next job, the queue may have been fixed by then
+      if (this.fAsserted.get(queue) === asserting) {
+        this.fAsserted.delete(queue);
+      }
+
+      throw error;
+    }
+  }
+
+  /**
+   * The options every queue is declared with.
+   *
+   * @returns {Options.AssertQueue} The options
+   */
+  private queueOptions(): Options.AssertQueue {
+    return { durable: true, ...this.fOptions?.queueOptions };
   }
 
   /**
@@ -571,7 +795,7 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
    */
   private requireOptions(operation: string): RabbitMQStrategyOptions {
     if (!this.fOptions) {
-      throw new QueueError('RabbitMQ strategy is not initialized', operation, undefined, undefined, false);
+      throw QueueErrors.RABBITMQ_NOT_INITIALIZED({ operation });
     }
 
     return this.fOptions;
@@ -586,10 +810,27 @@ export class RabbitMQStrategy extends QueueStrategy<RabbitMQStrategyOptions> {
    */
   private requireConnection(operation: string): ChannelModel | RecoveringChannelModel {
     if (!this.fConnection) {
-      throw new QueueError('RabbitMQ strategy is not connected', operation, undefined, undefined, false);
+      throw QueueErrors.RABBITMQ_NOT_CONNECTED({ operation });
     }
 
     return this.fConnection;
+  }
+
+  /**
+   * Returns the connection while the broker is there. A recovering connection
+   * holds back every channel until the broker is back, so a request publishing a
+   * job would hang for the whole outage instead of failing.
+   *
+   * @param {string} operation - Operation asking for it, reported in the error
+   * @returns {ChannelModel | RecoveringChannelModel} The connection
+   * @throws {QueueError} When the strategy is not connected, or the broker is gone
+   */
+  private requireBroker(operation: string): ChannelModel | RecoveringChannelModel {
+    if (this.fDisconnected) {
+      throw QueueErrors.RABBITMQ_NOT_CONNECTED({ operation });
+    }
+
+    return this.requireConnection(operation);
   }
 }
 

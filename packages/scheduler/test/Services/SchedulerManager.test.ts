@@ -1322,6 +1322,28 @@ describe('SchedulerManager', () => {
       expect(events).toEqual([]);
     });
 
+    it('does not wait for the jitter when it stops, nor run after an early restart', async () => {
+      vi.spyOn(Math, 'random').mockReturnValue(0.5);
+
+      const { manager } = await createReplica({ clock });
+      const handler = vi.fn();
+
+      manager.add({ name: 'spread', schedule: { every: '1h' }, scope: 'instance', jitter: '10m', handler });
+      await manager.start();
+      await clock.advance('1h');
+
+      const stopping = manager.stop();
+
+      await manager.start();
+      // resolves without the clock moving any further
+      await stopping;
+      await manager.drain();
+
+      expect(handler).not.toHaveBeenCalled();
+      // the timer of the jitter is gone, only the one of the job is left
+      expect(clock.pending()).toHaveLength(1);
+    });
+
     it('stops computing occurrences of a schedule that has none left', async () => {
       clock.set('2026-03-01T00:00:00Z');
 

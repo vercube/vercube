@@ -33,7 +33,7 @@
 pnpm add @vercube/scheduler
 ```
 
-Install the client of the store your replicas share, they are all optional:
+Install the client of the store your replicas share. They are optional peer dependencies, so none comes with the module:
 
 ```bash
 pnpm add ioredis      # RedisStore

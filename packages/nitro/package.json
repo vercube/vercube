@@ -36,10 +36,10 @@
     "@vercube/di": "workspace:*",
     "@vercube/scan": "workspace:*",
     "@vercube/storage": "workspace:*",
-    "chokidar": "6.0.0",
+    "chokidar": "6.0.1",
     "defu": "catalog:",
     "nitro": "catalog:",
-    "oxc-parser": "0.158.0",
+    "oxc-parser": "0.163.0",
     "pathe": "catalog:",
     "tinyglobby": "0.2.17",
     "unstorage": "2.0.0-beta.0"

@@ -11,7 +11,6 @@ export * from './Types/LoggerTypes';
 // @see https://evlog.dev
 export {
   log,
-  initLogger,
   createLogger,
   createRequestLogger,
   createError,

@@ -4,6 +4,7 @@ import { apiUrl, openStream } from './api';
 import AuditView from './components/AuditView.vue';
 import ConfigView from './components/ConfigView.vue';
 import GraphView from './components/GraphView.vue';
+import HealthView from './components/HealthView.vue';
 import LogsView from './components/LogsView.vue';
 import OverviewView from './components/OverviewView.vue';
 import QueuesView from './components/QueuesView.vue';
@@ -14,7 +15,18 @@ import StorageView from './components/StorageView.vue';
 import VercubeMark from './components/VercubeMark.vue';
 import type { LogEntry, MetricsSample, RequestRecord } from './api';
 
-type TabId = 'overview' | 'requests' | 'logs' | 'storage' | 'queues' | 'scheduler' | 'routes' | 'graph' | 'config' | 'audit';
+type TabId =
+  | 'overview'
+  | 'requests'
+  | 'logs'
+  | 'storage'
+  | 'queues'
+  | 'scheduler'
+  | 'routes'
+  | 'graph'
+  | 'config'
+  | 'health'
+  | 'audit';
 
 interface Tab {
   id: TabId;
@@ -58,6 +70,7 @@ const groups: { label: string; tabs: Tab[] }[] = [
     label: 'Diagnostics',
     tabs: [
       { id: 'audit', label: 'Audit', icon: 'M12 3.5 19 6.4v5.1c0 4.2-2.9 7-7 8.1-4.1-1.1-7-3.9-7-8.1V6.4Zm0 4.9v4m0 2.6v.1' },
+      { id: 'health', label: 'Health', icon: 'M3 12h4l2-5 4 10 2-5h6' },
     ],
   },
 ];
@@ -75,6 +88,9 @@ const liveMetrics = ref<MetricsSample[]>([]);
 // Last structural section the server reported as changed. Panels watch it and
 // re-fetch only the section they are showing.
 const invalidated = ref<{ id: string; at: number } | null>(null);
+// The request a panel asked the Requests view to open. Held here, in memory:
+// it must never come from the URL, or a link could point devtools at a request.
+const focused = ref<{ id: string; at: number } | null>(null);
 const connected = ref(false);
 const streaming = ref(true);
 const theme = ref<'dark' | 'light'>(readTheme());
@@ -109,6 +125,14 @@ watch(active, (value) => {
   globalThis.history.replaceState(null, '', `#${value}`);
 });
 
+// The request to open is for one visit. Kept longer, every later visit to
+// Requests would select it again and reset the filters.
+watch(active, (value) => {
+  if (value !== 'requests') {
+    focused.value = null;
+  }
+});
+
 watch(streaming, (value) => (value ? connect() : disconnect()));
 
 function connect(): void {
@@ -139,6 +163,12 @@ function connect(): void {
   });
 }
 
+/** Opens one recorded request in the Requests view. */
+function openRequest(id: string): void {
+  focused.value = { id, at: Date.now() };
+  active.value = 'requests';
+}
+
 function disconnect(): void {
   closeStream?.();
   closeStream = null;
@@ -148,7 +178,14 @@ function disconnect(): void {
 function onKeydown(event: KeyboardEvent): void {
   const target = event.target as HTMLElement | null;
 
-  if (event.metaKey || event.ctrlKey || target?.tagName === 'INPUT' || target?.tagName === 'SELECT') {
+  if (
+    event.metaKey ||
+    event.ctrlKey ||
+    target?.tagName === 'INPUT' ||
+    target?.tagName === 'SELECT' ||
+    // The playground's body editor: a digit typed there is text, not a tab shortcut.
+    target?.tagName === 'TEXTAREA'
+  ) {
     return;
   }
 
@@ -161,8 +198,11 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-function shortcut(id: TabId): number {
-  return (flat.value.findIndex((tab) => tab.id === id) + 1) % 10;
+/** The digit that opens a tab: 1 to 9, 0 for the tenth, none past the number row. */
+function shortcut(id: TabId): number | null {
+  const index = flat.value.findIndex((tab) => tab.id === id);
+
+  return index < 10 ? (index + 1) % 10 : null;
 }
 
 const snapshotUrl = computed(() => apiUrl('/api/snapshot'));
@@ -222,7 +262,7 @@ onUnmounted(() => {
               />
             </svg>
             <span class="label">{{ tab.label }}</span>
-            <kbd class="key">{{ shortcut(tab.id) }}</kbd>
+            <kbd v-if="shortcut(tab.id) !== null" class="key">{{ shortcut(tab.id) }}</kbd>
           </button>
         </section>
       </nav>
@@ -301,14 +341,15 @@ onUnmounted(() => {
         :live-metrics="liveMetrics"
         @navigate="active = $event as TabId"
       />
-      <RequestsView v-else-if="active === 'requests'" :live="live" :live-logs="liveLogs" />
+      <RequestsView v-else-if="active === 'requests'" :live="live" :live-logs="liveLogs" :focus="focused" />
       <LogsView v-else-if="active === 'logs'" :live="liveLogs" />
       <StorageView v-else-if="active === 'storage'" />
       <QueuesView v-else-if="active === 'queues'" />
       <SchedulerView v-else-if="active === 'scheduler'" />
       <ConfigView v-else-if="active === 'config'" :invalidated="invalidated" />
-      <RoutesView v-else-if="active === 'routes'" :invalidated="invalidated" />
+      <RoutesView v-else-if="active === 'routes'" :invalidated="invalidated" :live="live" @open-request="openRequest" />
       <GraphView v-else-if="active === 'graph'" :invalidated="invalidated" />
+      <HealthView v-else-if="active === 'health'" :invalidated="invalidated" />
       <AuditView v-else />
     </main>
   </div>

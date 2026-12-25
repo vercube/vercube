@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "experimentalDecorators": true,
+    "lib": ["ESNext", "DOM"],
+    "types": []
+  },
+  "include": ["Types.ts", "TypesPeers.ts", "App.ts"]
+}

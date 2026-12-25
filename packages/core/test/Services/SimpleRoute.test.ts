@@ -1,6 +1,6 @@
 import { BaseDecorator, createDecorator } from '@vercube/di';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { Body, Controller, createApp, Get, Param, Post, QueryParam, Response as Res } from '../../src';
+import { Body, Controller, createApp, Get, Param, Post, QueryParam, Response as Res, SetHeader } from '../../src';
 import { initializeMetadata, initializeMetadataMethod } from '../../src/Utils/Utils';
 import type { App } from '../../src';
 import type { MetadataTypes } from '../../src/Types/MetadataTypes';
@@ -63,6 +63,48 @@ class SimpleController {
   }
 }
 
+const circular: Record<string, unknown> = {};
+circular.self = circular;
+
+/** Results that have no JSON form, by the name of what they are. */
+const UNSERIALIZABLE: Record<string, () => unknown> = {
+  bigint: () => ({ total: 1n }),
+  circular: () => circular,
+  generator: async function* () {
+    yield 1;
+  },
+};
+
+@Controller('/unserializable')
+class UnserializableController {
+  @Get('/sync/:kind')
+  public sync(@Param('kind') kind: string): unknown {
+    return UNSERIALIZABLE[kind]();
+  }
+
+  @Get('/async/:kind')
+  public async async(@Param('kind') kind: string): Promise<unknown> {
+    return UNSERIALIZABLE[kind]();
+  }
+
+  @Get('/bare')
+  public async bare(): Promise<unknown> {
+    return UNSERIALIZABLE.bigint();
+  }
+
+  @Get('/actions/sync')
+  @SetHeader('x-a', 'b')
+  public actionsSync(): unknown {
+    return UNSERIALIZABLE.bigint();
+  }
+
+  @Get('/actions/async')
+  @SetHeader('x-a', 'b')
+  public async actionsAsync(): Promise<unknown> {
+    return UNSERIALIZABLE.bigint();
+  }
+}
+
 describe('Routes without middlewares', () => {
   let app: App;
 
@@ -73,8 +115,33 @@ describe('Routes without middlewares', () => {
       cfg: { requestLogging: false, requestContext: false },
       setup: (instance) => {
         instance.container.bind(SimpleController);
+        instance.container.bind(UnserializableController);
       },
     });
+  });
+
+  it('should hand a result that cannot be serialized to the error handler', async () => {
+    const get = (path: string): Promise<Response> => app.fetch(new Request(`http://localhost/unserializable${path}`));
+
+    for (const kind of Object.keys(UNSERIALIZABLE)) {
+      const sync = await get(`/sync/${kind}`);
+      const settled = await get(`/async/${kind}`);
+
+      expect(sync.status).toBe(500);
+      expect(settled.status).toBe(500);
+      expect(await settled.json()).toEqual(await sync.json());
+    }
+
+    expect((await get('/bare')).status).toBe(500);
+
+    // the headers of the actions reach such an error as they reach a thrown one
+    for (const path of ['/actions/sync', '/actions/async']) {
+      const response = await get(path);
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get('content-type')).toBe('application/json');
+      expect(response.headers.get('x-a')).toBe('b');
+    }
   });
 
   it('should read a single @Body() without cloning the request', async () => {

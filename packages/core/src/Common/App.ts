@@ -1,5 +1,6 @@
 import { initializeContainer, Inject } from '@vercube/di';
 import { Logger } from '@vercube/logger';
+import { CoreErrors } from '../Errors/Catalog';
 import { RuntimeConfig } from '../Services/Config/RuntimeConfig';
 import { HealthRegistry } from '../Services/Health/HealthRegistry';
 import { HealthRoutes } from '../Services/Health/HealthRoutes';
@@ -148,6 +149,8 @@ export class App {
     await this.gHttpServer.initialize(this.fConfig);
 
     this.gRequestHandler.setBodyLimit(this.fConfig.server?.bodyLimit);
+    this.gRequestHandler.setCors(this.fConfig.cors);
+    this.gRequestHandler.setSecurityHeaders(this.fConfig.securityHeaders);
 
     if (this.fConfig.server?.static) {
       this.gStaticRequestHandler.initialize(this.fConfig.server?.static);
@@ -189,7 +192,7 @@ export class App {
    */
   public async listen(): Promise<void> {
     if (this.fIsInitialized) {
-      throw new Error('App is already initialized');
+      throw CoreErrors.APP_ALREADY_INITIALIZED();
     }
 
     // initialize container with all decorators
@@ -453,7 +456,7 @@ export class App {
     this.gLifecycle.advance('closed');
 
     if (errors.length > 0) {
-      throw new AggregateError(errors, 'Failed to close the application');
+      throw CoreErrors.APP_CLOSE_FAILED({ errors });
     }
   }
 
@@ -504,6 +507,11 @@ export class App {
       }
 
       received = true;
+
+      // the HTTP server says nothing on a signal once its own listeners are off
+      this.container.getOptional(Logger)?.info('Vercube/App::Closing on a signal, a second one exits at once', {
+        drainDelay: resolveShutdownDefaults(this.fConfig).drainDelay,
+      });
 
       this.close().then(
         () => exit(0),

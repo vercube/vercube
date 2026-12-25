@@ -17,6 +17,14 @@ import type { VercubePluginContext } from './types';
  * Vercube's class-reference DI tokens. A real on-disk module resolves its
  * imports the same way the controllers do, keeping a single instance of each.
  *
+ * For the same reason core is imported by a bare specifier the project itself
+ * can resolve ({@link VercubePluginContext.coreModule}), never by a path the
+ * plugin resolved: `@vercube/core` where the project depends on it, and
+ * `vercube/core` where it installs the framework as `vercube`, in which case a
+ * strict layout (pnpm) leaves `@vercube/core` out of the project's reach. The
+ * entry then reaches core by the route the controllers take, through the
+ * project's own `node_modules`.
+ *
  * @param ctx - The plugin context holding discovered controllers/services.
  * @returns The generated module source.
  */
@@ -31,10 +39,11 @@ export function generateServerEntry(ctx: VercubePluginContext): string {
     }
   }
 
+  const core = ctx.coreModule ?? '@vercube/core';
   const lines: string[] = [
     ctx.hasClient
-      ? `import { createApp, HttpServer, serveStaticFiles, shouldListen } from '@vercube/core';`
-      : `import { createApp } from '@vercube/core';`,
+      ? `import { createApp, HttpServer, serveStaticFiles, shouldListen } from '${core}';`
+      : `import { createApp } from '${core}';`,
   ];
 
   if (ctx.hasClient) {

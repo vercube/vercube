@@ -198,6 +198,22 @@ describe('setupRoutes', () => {
     const nitro = makeMockNitro(tmpDir);
     await setupRoutes(nitro);
 
-    expect(nitro.options.ignore.length).toBeGreaterThan(0);
+    // relative to the scan directory, as Nitro globs with it as the cwd
+    expect(nitro.options.ignore).toEqual(['api/FooController.ts']);
+  });
+
+  it('should ignore by the path inside the server directory, whatever its name', async () => {
+    mkdirSync(join(tmpDir, 'server', 'routes'), { recursive: true });
+    writeFileSync(join(tmpDir, 'server', 'routes', 'FooController.ts'), controllerCode);
+
+    // the directories as Nitro resolves them: absolute, with a trailing slash
+    const nitro = makeMockNitro(tmpDir, {
+      rootDir: `${tmpDir}/`,
+      serverDir: `${tmpDir}/server/`,
+      scanDirs: [`${tmpDir}/server/`],
+    });
+    await setupRoutes(nitro);
+
+    expect(nitro.options.ignore).toEqual(['routes/FooController.ts']);
   });
 });

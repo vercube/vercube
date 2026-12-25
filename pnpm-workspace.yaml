@@ -4,21 +4,23 @@ packages:
   - playground
 
 catalog:
-  '@oxc-project/runtime': 0.158.0
+  '@oxc-project/runtime': 0.163.0
   '@standard-schema/spec': 1.1.0
   c12: 4.0.0-rc.4
   consola: 3.4.2
   jiti: 2.7.0
+  # held: evlog 2.41.0 lists nitro as an optional peer and its range stops at this release candidate,
+  # so a newer one gives npm users two copies of nitro
   nitro: 3.0.261103-rc
-  ocache: 0.3.2
+  ocache: 0.3.3
   ohash: 2.0.12
   ufo: 1.6.4
   defu: 6.1.7
   env-runner: 0.3.11
   pathe: 2.0.3
-  vite: 8.3.8
-  rolldown: 1.3.1
-  srvx: 1.0.8
+  vite: 8.4.4
+  rolldown: 1.5.1
+  srvx: 1.0.11
   zod: 4.6.7
 
 ignoredBuiltDependencies:
@@ -37,6 +39,10 @@ onlyBuiltDependencies:
 minimumReleaseAge: 0
 
 allowBuilds:
+  netlify-cli: false
+  sharp: false
+  unix-dgram: false
+  workerd: false
   msgpackr-extract: false
   esbuild: false
   serverless: true

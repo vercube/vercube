@@ -60,6 +60,13 @@ export namespace MetadataTypes {
   export interface Action {
     handler: (req: Request, res: Response) => void | Response | ResponseInit;
     /**
+     * True when the action does the same for every request and does not read
+     * it, as `@Status`, `@SetHeader` and `@Redirect` do. A static action runs
+     * once, when the route is registered, and its result is reused: on a route
+     * without middlewares it is then called without a request.
+     */
+    static?: boolean;
+    /**
      * Identifies the decorator application that added the action, so a second
      * container initializing the same class replaces it instead of adding it again.
      */
@@ -71,6 +78,19 @@ export namespace MetadataTypes {
     priority?: number;
     middleware: typeof BaseMiddleware<T, U>;
     args?: unknown;
+    /**
+     * Makes the entry replaceable: of all entries a route collects with the same
+     * slot (app-wide, then controller, then method), only the last one runs.
+     * A rate limit on a method this way replaces the controller's and the app's
+     * instead of running next to them.
+     */
+    slot?: string;
+    /**
+     * With a `slot`: removes the slot from the route, so neither this entry nor
+     * any earlier one in the slot runs. How a method opts out of a controller-wide
+     * or app-wide middleware.
+     */
+    skip?: boolean;
   }
 
   export interface ResolveUrlParams {

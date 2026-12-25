@@ -1,11 +1,4 @@
 /**
- * Pre-compiled regular expression for extracting named route parameters.
- * Matches path segments prefixed with ':' (e.g. ':id', ':slug').
- * Uses the global flag for iterative matching via `exec`.
- */
-const PARAM_RE = /:([^/]+)/g;
-
-/**
  * Unwraps export declarations to retrieve the underlying class node,
  * along with metadata about the export style.
  *
@@ -142,21 +135,98 @@ export function normalizePath(path: string): string {
   return '/' + path.split('/').filter(Boolean).join('/');
 }
 
+/** A placeholder of a route template. */
+export interface RouteParam {
+  /** Its name, or the position the router numbers it with, `0` for the first unnamed one. */
+  name: string;
+  /** Whether the route matches without it. */
+  optional: boolean;
+}
+
 /**
- * Extracts named route parameters from a path string.
+ * The tokens of a route template: an escaped character, the start and the end
+ * of a group, a named placeholder, a wildcard and an opening parenthesis.
+ */
+const TOKEN = /\\.|\{|\}\??|(?:\*\*)?:([A-Za-z_]\w*)|\*\*?|\(/g;
+
+/**
+ * Reads the placeholders of a route template the way the router does.
  *
- * Scans the path for segments prefixed with ':' and returns an array of
- * parameter names with the ':' prefix stripped.
+ * `:name?`, `:name*`, everything in a `{group}?`, a wildcard at the end of the
+ * route and a `**` segment are optional.
+ *
+ * @param route - The route template.
+ * @returns The placeholders, in order.
+ */
+export function parseRouteParams(route: string): RouteParam[] {
+  const params: RouteParam[] = [];
+  let unnamed = 0;
+  let group = 0;
+
+  TOKEN.lastIndex = 0;
+
+  for (let match = TOKEN.exec(route); match; match = TOKEN.exec(route)) {
+    const [token, name] = match;
+
+    if (token === '{') {
+      group = params.length;
+    } else if (token === '}?') {
+      for (const param of params.slice(group)) {
+        param.optional = true;
+      }
+    } else if (name !== undefined) {
+      // an expression may hold every other token, so it is skipped whole
+      TOKEN.lastIndex = endOfExpression(route, TOKEN.lastIndex);
+      params.push({ name, optional: /[?*]/.test(route[TOKEN.lastIndex] ?? '') });
+      // the `*` of `:name*` is not a wildcard
+      TOKEN.lastIndex += /[?+*]/.test(route[TOKEN.lastIndex] ?? '') ? 1 : 0;
+    } else if (token === '(') {
+      TOKEN.lastIndex = endOfExpression(route, match.index);
+      params.push({ name: String(unnamed++), optional: false });
+    } else if (token.startsWith('*')) {
+      const next = route[TOKEN.lastIndex];
+
+      params.push({ name: String(unnamed++), optional: next === undefined || (token === '**' && next === '/') });
+    }
+  }
+
+  return params;
+}
+
+/**
+ * @param route - The route template.
+ * @param start - Where an expression in parentheses may start.
+ * @returns The index after it, or `start` when there is none.
+ */
+function endOfExpression(route: string, start: number): number {
+  if (route[start] !== '(') {
+    return start;
+  }
+
+  let depth = 0;
+
+  for (let index = start; index < route.length; index++) {
+    if (route[index] === '\\') {
+      index++;
+    } else if (route[index] === '(') {
+      depth++;
+    } else if (route[index] === ')' && --depth === 0) {
+      return index + 1;
+    }
+  }
+
+  return route.length;
+}
+
+/**
+ * Extracts the names of the `:name` parameters of a route template, without
+ * their expressions and modifiers.
  *
  * @param route - The normalized route path to scan for parameters.
  * @returns An array of parameter name strings, empty if none are found.
  */
 export function extractParams(route: string): string[] {
-  const params: string[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = PARAM_RE.exec(route))) {
-    params.push(match[1]);
-  }
-  PARAM_RE.lastIndex = 0;
-  return params;
+  return parseRouteParams(route)
+    .map(({ name }) => name)
+    .filter((name) => !/^\d/.test(name));
 }

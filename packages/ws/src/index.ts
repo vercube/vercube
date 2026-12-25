@@ -14,6 +14,9 @@ export * from './Decorators/Params';
 // Adapters
 export * from './Adapters/MemoryAdapter';
 
+// Errors
+export * from './Errors/Catalog';
+
 // Plugins
 export * from './Plugins/WebsocketPlugin';
 

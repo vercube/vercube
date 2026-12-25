@@ -15,7 +15,9 @@
     ".": "./dist/index.mjs",
     "./package.json": "./package.json",
     "./aws-lambda": "./dist/Adapters/aws-lambda/index.mjs",
-    "./azure-functions": "./dist/Adapters/azure-functions/index.mjs"
+    "./azure-functions": "./dist/Adapters/azure-functions/index.mjs",
+    "./cloudflare": "./dist/Adapters/cloudflare/index.mjs",
+    "./netlify": "./dist/Adapters/netlify/index.mjs"
   },
   "types": "./dist/index.d.mts",
   "files": [
@@ -47,13 +49,13 @@
   },
   "devDependencies": {
     "@azure/functions": "4.17.1",
-    "@types/aws-lambda": "8.10.164"
+    "@types/aws-lambda": "8.10.165"
   },
   "publishConfig": {
     "access": "public"
   },
   "inlinedDependencies": {
     "@azure/functions": "4.17.1",
-    "@types/aws-lambda": "8.10.164"
+    "@types/aws-lambda": "8.10.165"
   }
 }

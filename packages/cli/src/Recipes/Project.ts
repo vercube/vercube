@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { parseYAML, stringifyYAML } from 'confbox/yaml';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { builders, generateCode, parseModule } from 'magicast';
 import { getDefaultExportOptions } from 'magicast/helpers';
 import { dirname, isAbsolute, join, relative } from 'pathe';
-import { RecipeError } from './RecipeError';
+import { CliErrors } from '../Errors/Catalog';
+import { CORE, listedRange, UMBRELLA } from './Manifest';
+import { addToYamlMap, toYamlLine } from './Yaml';
 import type { RecipeTypes } from './RecipeTypes';
 
 /** A module parsed by magicast. */
@@ -18,6 +19,9 @@ const CONTAINER_FILE = 'src/boot/Container.ts';
 /** The entry the starter templates build and run. */
 const ENTRY_FILE = 'src/index.ts';
 
+/** What Compose calls its file, in the order it looks for one. */
+const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'];
+
 /** A name a statement needs imported: the module, whether it is its default export, whether it is a type. */
 export type ImportSpec = string | { from: string; default?: boolean; type?: boolean };
 
@@ -26,6 +30,9 @@ const FULLSTACK_APP_DIR = 'apps/api';
 
 /** Where a fullstack template keeps the web app. */
 const FULLSTACK_WEB_DIR = 'apps/web';
+
+/** A version or a range of the registry, as opposed to a path, a link or a URL. */
+const REGISTRY_RANGE = /^(?:[\^~]?\d|[<>=*]|latest$|next$)/;
 
 /**
  * A project recipes are applied to: the files of a fresh template, or of an
@@ -46,8 +53,15 @@ export class Project {
   /** The web application of a fullstack project, null otherwise. */
   public readonly webDir: string | null;
 
-  /** The version `@vercube/*` packages are pinned to. */
+  /**
+   * The version `@vercube/*` packages are pinned to: the version of the CLI,
+   * or what the application's `vercube` is at when it lists that package next
+   * to `@vercube/core`.
+   */
   public readonly version: string;
+
+  /** The package manager the project is installed with: `pnpm`, `npm`, `yarn`, `bun` or `deno`. */
+  public readonly packageManager: string;
 
   /** What changed, for the summary. */
   private readonly fSummary: Omit<RecipeTypes.Summary, 'applied' | 'implied'> = {
@@ -62,16 +76,20 @@ export class Project {
   /** Each file's content before this project first changed it, `null` for a file it created. */
   private readonly fOriginals: Map<string, string | null> = new Map();
 
+  /** The directories this project created for its files, outermost first. */
+  private readonly fDirectories: string[] = [];
+
   /**
    * @param {string} root - The project root
    * @param {object} options - Project settings
-   * @param {string} options.version - The version `@vercube/*` packages are pinned to
+   * @param {string} options.version - The version `@vercube/*` packages are pinned to, unless the application also lists `vercube`
    * @param {string} [options.appDir] - The application, when it is not where the templates put it, such as `services/api` of a workspace
-   * @throws {RecipeError} When the directory holds no Vercube application
+   * @param {string} [options.packageManager] - The package manager the project is installed with, `pnpm` when left out
+   * @throws {RecipeError} When the directory holds no Vercube application, or one that installs the framework as `vercube` alone
    */
-  constructor(root: string, options: { version: string; appDir?: string }) {
+  constructor(root: string, options: { version: string; appDir?: string; packageManager?: string }) {
     this.root = root;
-    this.version = options.version;
+    this.packageManager = options.packageManager ?? 'pnpm';
 
     if (options.appDir) {
       this.appDir = options.appDir;
@@ -83,20 +101,41 @@ export class Project {
       this.appDir = root;
       this.webDir = null;
     } else {
-      throw new RecipeError(`No package.json in ${root}. Run this in the root of a Vercube project.`);
+      throw CliErrors.PACKAGE_JSON_MISSING({ root });
     }
 
     // a recipe must not wire Vercube into a package that is something else
-    const pkg = JSON.parse(readFileSync(join(this.appDir, 'package.json'), 'utf8')) as Record<
-      string,
-      Record<string, string> | undefined
-    >;
+    const pkg = JSON.parse(readFileSync(join(this.appDir, 'package.json'), 'utf8')) as Record<string, unknown>;
+    const umbrella = listedRange(pkg, UMBRELLA);
 
-    if (!pkg.dependencies?.['@vercube/core'] && !pkg.devDependencies?.['@vercube/core']) {
-      throw new RecipeError(
-        `${relative(root, join(this.appDir, 'package.json'))} does not depend on @vercube/core. Run this in a Vercube project.`,
-      );
+    const file = relative(root, join(this.appDir, 'package.json'));
+
+    if (!umbrella && !listedRange(pkg, CORE)) {
+      throw CliErrors.NOT_A_VERCUBE_PROJECT({ file });
     }
+
+    // A recipe writes `@vercube/<module>` imports. An application that lists
+    // `vercube` alone cannot resolve those under a strict layout (pnpm), and
+    // listing the scoped packages for it is no way out: they would sit next to
+    // a range of `vercube`, and the first in-range move of that package (a
+    // `pnpm up`, a refreshed lockfile) leaves the files of the recipe on one
+    // core and the application's own `vercube` imports on another. That is a
+    // second container, in which injection fails without an error. So such an
+    // application is refused, before anything is written.
+    if (umbrella && !listedRange(pkg, CORE)) {
+      throw CliErrors.RECIPES_UNSUPPORTED_ON_VERCUBE({ file });
+    }
+
+    // An application that lists both names chose the scoped packages itself.
+    // `vercube` pins every module to its own version, so a module a recipe
+    // adds at the version of the CLI would be a second copy of that module,
+    // and of core and di with it, whenever the two versions differ. The
+    // packages follow `vercube`: the version that is installed, or, before the
+    // first install, the range the application asks of `vercube` itself.
+    const installed = umbrella ? installedManifest(this.appDir, UMBRELLA) : null;
+
+    this.version =
+      (installed?.version as string | undefined) ?? (umbrella && REGISTRY_RANGE.test(umbrella) ? umbrella : options.version);
   }
 
   /**
@@ -246,7 +285,7 @@ export class Project {
   public addEnv(variables: Record<string, string>, comment?: string, example: Record<string, string> = {}): void {
     for (const [name, value] of Object.entries({ ...variables, ...example })) {
       if (/[\n\r]/.test(value)) {
-        throw new RecipeError(`The value of ${name} spans lines, which .env cannot hold.`);
+        throw CliErrors.ENV_VALUE_MULTILINE({ name });
       }
     }
 
@@ -276,29 +315,27 @@ export class Project {
   }
 
   /**
-   * Adds a service to `docker-compose.yml` at the project root, unless one by
-   * that name exists.
+   * Adds a service to the compose file at the project root, unless one by that
+   * name exists. A project without a compose file gets a `docker-compose.yml`.
+   * A file that cannot be edited safely is left alone, and a note says what to
+   * add to it.
    *
    * @param {string} name - Service name, such as `redis`
    * @param {RecipeTypes.ComposeService} service - The service definition
    * @returns {void}
    */
   public addComposeService(name: string, service: RecipeTypes.ComposeService): void {
-    const path = join(this.root, 'docker-compose.yml');
-    const compose = (existsSync(path) ? parseYAML(readFileSync(path, 'utf8')) : null) as {
-      services?: Record<string, unknown>;
-    } | null;
-    const document = compose ?? {};
+    const file = COMPOSE_FILES.find((candidate) => existsSync(join(this.root, candidate))) ?? 'docker-compose.yml';
+    const path = join(this.root, file);
+    const source = existsSync(path) ? readFileSync(path, 'utf8') : '';
+    const edited = addToYamlMap(source, 'services', { [name]: service });
 
-    if (document.services?.[name] !== undefined) {
-      return;
+    if (edited === null) {
+      this.note(`Add this service to ${file}, which could not be edited: ${toYamlLine({ [name]: service })}`);
+    } else if (edited !== source) {
+      this.write(path, edited);
+      this.fSummary.services.push(name);
     }
-
-    document.services = { ...document.services, [name]: service };
-    const yaml = stringifyYAML(document, { indent: 2 });
-
-    this.write(path, yaml.endsWith('\n') ? yaml : `${yaml}\n`);
-    this.fSummary.services.push(name);
   }
 
   /**
@@ -325,9 +362,7 @@ export class Project {
       const plugins = config.plugins as unknown[] & { $type?: string };
 
       if (plugins.$type !== 'array') {
-        throw new RecipeError(
-          `the \`plugins\` option of ${CONFIG_FILE} is not an array literal. Add ${plugin.name} from ${plugin.from} to it yourself.`,
-        );
+        throw CliErrors.PLUGINS_NOT_ARRAY({ file: CONFIG_FILE, name: plugin.name, from: plugin.from });
       }
 
       if (plugins.map((entry) => pluginName(entry)).includes(plugin.name)) {
@@ -372,6 +407,70 @@ export class Project {
   }
 
   /**
+   * Sets one option inside a top-level option of `vercube.config.ts`, such as
+   * `dts` of `build`, next to the ones that are set there already.
+   *
+   * @param {string} key - The top-level option, such as `build`
+   * @param {string} option - The option inside it
+   * @param {string} value - Its value, as code
+   * @returns {boolean} Whether it has that value now: false when it is set to another, or `key` is not an object literal
+   * @throws {RecipeError} When there is no `vercube.config.ts` with a config object
+   */
+  public setConfigOption(key: string, option: string, value: string): boolean {
+    let isSet = false;
+
+    this.editModule(CONFIG_FILE, (mod) => {
+      const config = this.configObject(mod);
+      const current = config[key] as ({ $type?: string } & Record<string, unknown>) | undefined;
+
+      if (current === undefined) {
+        config[key] = builders.raw(`{ ${option}: ${value} }`);
+      } else if (current?.$type === 'object' && current[option] === undefined) {
+        current[option] = builders.raw(value);
+      } else {
+        isSet = current?.$type === 'object' && String(current[option]) === value;
+
+        return false;
+      }
+
+      isSet = true;
+
+      return true;
+    });
+
+    return isSet;
+  }
+
+  /**
+   * The driver of a storage mounted in `src/boot/Container.ts`. Mounting a
+   * second one under the same name replaces it, so a recipe asks first.
+   *
+   * @param {string} [name] - The mount, `default` when left out, which is what a mount without a name is called
+   * @returns {string | null} The class of the last mount under the name, `''` when it is not a plain class name, null when there is none
+   */
+  public mountedStorage(name: string = 'default'): string | null {
+    const source = this.read(CONTAINER_FILE);
+
+    if (source === null) {
+      return null;
+    }
+
+    let driver: string | null = null;
+
+    visitCalls((parseModule(source).$ast as any).body, 'mount', (call) => {
+      const option = (key: string): any =>
+        call.arguments[0]?.properties?.find((property: any) => (property.key?.name ?? property.key?.value) === key)?.value;
+      const storage = option('storage');
+
+      if (storage && (option('name')?.value ?? (option('name') ? null : 'default')) === name) {
+        driver = storage.type === 'Identifier' ? storage.name : '';
+      }
+    });
+
+    return driver;
+  }
+
+  /**
    * Binds a class in the container setup, `src/boot/Container.ts`: imports it
    * and adds `container.bind(Class)`. A class already bound is left alone.
    *
@@ -387,9 +486,7 @@ export class Project {
       const setup = findContainerSetup(mod);
 
       if (!setup) {
-        throw new RecipeError(
-          `Could not find the container setup in ${CONTAINER_FILE}: a function taking the container. Bind ${binding.name} yourself with container.bind(${binding.name}).`,
-        );
+        throw CliErrors.CONTAINER_SETUP_NOT_FOUND({ file: CONTAINER_FILE, binding: binding.name });
       }
 
       if (setup.body.some((statement: any) => isBindOf(statement, setup.param, binding.name))) {
@@ -418,9 +515,7 @@ export class Project {
       const setup = findContainerSetup(mod);
 
       if (!setup) {
-        throw new RecipeError(
-          `Could not find the container setup in ${CONTAINER_FILE}: a function taking the container. Add this to it yourself: ${code}`,
-        );
+        throw CliErrors.CONTAINER_SETUP_NOT_FOUND({ file: CONTAINER_FILE, code });
       }
 
       // the variable, not a property or a string that happens to say "container"
@@ -466,7 +561,7 @@ export class Project {
         const index = body.findIndex((statement) => callsFunction(statement, 'createApp'));
 
         if (index === -1) {
-          throw new RecipeError(`Could not find the createApp() call in ${ENTRY_FILE}. Add this before it yourself: ${code}`);
+          throw CliErrors.CREATE_APP_NOT_FOUND({ file: ENTRY_FILE, code });
         }
 
         body.splice(index, 0, ...statements);
@@ -475,6 +570,51 @@ export class Project {
       }
 
       addImports(mod, options.imports);
+
+      return true;
+    });
+  }
+
+  /**
+   * Sets the default export of the entry, `src/index.ts`: replaces the
+   * `{ fetch }` object the templates export, or adds one at the end. For a
+   * platform that runs the module's default export, such as Cloudflare Workers.
+   *
+   * @param {string} code - The statements, the last of which is the `export default`
+   * @param {object} [options] - What they need and what they make redundant
+   * @param {Record<string, ImportSpec>} [options.imports] - Names the code uses, name to module
+   * @param {string[]} [options.unused] - Imported names to drop when nothing uses them any more
+   * @returns {void}
+   * @throws {RecipeError} When the entry cannot be found, or already exports something else by default
+   */
+  public setDefaultExport(code: string, options: { imports?: Record<string, ImportSpec>; unused?: string[] } = {}): void {
+    this.editModule(ENTRY_FILE, (mod) => {
+      const body = (mod.$ast as any).body as any[];
+      const statements = parseStatements(code);
+
+      if (hasStatements(body, statements)) {
+        return false;
+      }
+
+      const index = body.findIndex((statement) => statement.type === 'ExportDefaultDeclaration');
+
+      if (index === -1) {
+        body.push(...statements);
+      } else if (isFetchExport(body[index])) {
+        body.splice(index, 1, ...statements);
+      } else {
+        // whatever else it exports is the user's, and replacing it would lose it
+        throw CliErrors.DEFAULT_EXPORT_CONFLICT({ file: ENTRY_FILE, code });
+      }
+
+      addImports(mod, options.imports);
+
+      for (const name of options.unused ?? []) {
+        // once in the import itself: nothing else names it
+        if (mod.imports[name] && (mod.generate().code.match(new RegExp(String.raw`\b${name}\b`, 'g')) ?? []).length === 1) {
+          delete mod.imports[name];
+        }
+      }
 
       return true;
     });
@@ -493,14 +633,14 @@ export class Project {
     const path = join(this.appDir, file);
 
     if (!existsSync(path)) {
-      throw new RecipeError(`${relative(this.root, path)} not found.`);
+      throw CliErrors.JSON_FILE_NOT_FOUND({ file: relative(this.root, path) });
     }
 
     try {
       this.editJson(path, edit);
     } catch (error) {
       if (error instanceof SyntaxError) {
-        throw new RecipeError(`${relative(this.root, path)} is not plain JSON (comments?), edit it yourself.`);
+        throw CliErrors.JSON_NOT_PLAIN({ file: relative(this.root, path) });
       }
 
       throw error;
@@ -544,8 +684,9 @@ export class Project {
 
   /**
    * Puts every file this project changed back as it was, and removes the ones
-   * it created. Used when a recipe fails halfway, so a project is never left
-   * with some of a module's edits.
+   * it created, with the directories it created for them. Used when a recipe
+   * fails halfway, so a project is never left with some of a module's edits,
+   * nor with the empty directories of files that are gone again.
    *
    * @returns {string[]} The files that could not be restored
    */
@@ -566,6 +707,18 @@ export class Project {
     }
 
     this.fOriginals.clear();
+
+    // innermost first. Only a directory this project made, and only while it
+    // is empty: `rmdir` refuses one that holds something, which then is not ours
+    for (const directory of this.fDirectories.toReversed()) {
+      try {
+        rmdirSync(directory);
+      } catch {
+        // not empty, or gone already
+      }
+    }
+
+    this.fDirectories.length = 0;
 
     return failed;
   }
@@ -594,7 +747,7 @@ export class Project {
     const inside = relative(this.appDir, path);
 
     if (inside.startsWith('..') || isAbsolute(inside)) {
-      throw new RecipeError(`${file} is outside the application.`);
+      throw CliErrors.PATH_OUTSIDE_APP({ file });
     }
 
     return path;
@@ -618,7 +771,7 @@ export class Project {
     }
 
     if ((config as { $type?: string } | undefined)?.$type !== 'object') {
-      throw new RecipeError(`${CONFIG_FILE} must export its config as \`export default defineConfig({ ... })\`.`);
+      throw CliErrors.CONFIG_EXPORT_UNSUPPORTED({ file: CONFIG_FILE });
     }
 
     return config!;
@@ -637,7 +790,7 @@ export class Project {
     const path = join(this.appDir, file);
 
     if (!existsSync(path)) {
-      throw new RecipeError(`${relative(this.root, path)} not found. The recipe needs it to wire the module in.`);
+      throw CliErrors.SOURCE_FILE_NOT_FOUND({ file: relative(this.root, path) });
     }
 
     let mod: Module;
@@ -645,7 +798,7 @@ export class Project {
     try {
       mod = parseModule(readFileSync(path, 'utf8'));
     } catch (error) {
-      throw new RecipeError(`${relative(this.root, path)} could not be parsed: ${(error as Error).message}`);
+      throw CliErrors.SOURCE_FILE_UNPARSABLE({ file: relative(this.root, path), reason: (error as Error).message });
     }
 
     if (edit(mod)) {
@@ -689,7 +842,7 @@ export class Project {
       this.fOriginals.set(path, exists ? readFileSync(path, 'utf8') : null);
     }
 
-    mkdirSync(dirname(path), { recursive: true });
+    this.makeDirectory(dirname(path));
     writeFileSync(path, content);
 
     const file = relative(this.root, path);
@@ -697,6 +850,46 @@ export class Project {
 
     if (!this.fSummary.created.includes(file) && !list.includes(file)) {
       list.push(file);
+    }
+  }
+
+  /**
+   * Creates a directory with the ones above it that are missing, and records
+   * each one it made for {@link Project.rollback}.
+   *
+   * @param {string} directory - Absolute path
+   * @returns {void}
+   */
+  private makeDirectory(directory: string): void {
+    const missing: string[] = [];
+
+    for (let current = directory; !existsSync(current) && dirname(current) !== current; current = dirname(current)) {
+      missing.unshift(current);
+    }
+
+    mkdirSync(directory, { recursive: true });
+    this.fDirectories.push(...missing);
+  }
+}
+
+/**
+ * Reads the `package.json` of an installed package, found the way Node finds
+ * it: through the `node_modules` of each directory up from the application.
+ *
+ * @param {string} from - The directory to start in
+ * @param {string} name - The package name
+ * @returns {Record<string, unknown> | null} The manifest, null when the package is not installed
+ */
+function installedManifest(from: string, name: string): Record<string, unknown> | null {
+  for (let dir = from; ; dir = dirname(dir)) {
+    const file = join(dir, 'node_modules', name, 'package.json');
+
+    if (existsSync(file)) {
+      return JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    }
+
+    if (dirname(dir) === dir) {
+      return null;
     }
   }
 }
@@ -729,9 +922,7 @@ function addImport(mod: Module, name: string, from: string, isDefault?: boolean,
   if (existing) {
     // the same name from another module would bind or register the wrong class
     if (existing.from !== from || (existing.imported === 'default') !== Boolean(isDefault)) {
-      throw new RecipeError(
-        `${name} is already imported from ${existing.from}, not ${from}. Rename one of them and add it yourself.`,
-      );
+      throw CliErrors.IMPORT_NAME_CONFLICT({ name, existing: existing.from, from });
     }
 
     return;
@@ -885,6 +1076,63 @@ function callsFunction(node: any, name: string): boolean {
   }
 
   return Object.entries(node).some(([key, child]) => !POSITION_KEYS.has(key) && callsFunction(child, name));
+}
+
+/**
+ * Visits every call of a method by name inside a node, in source order.
+ *
+ * @param {any} node - The node
+ * @param {string} method - The method name, `mount` for `manager.mount()`
+ * @param {(call: any) => void} visit - Receives each call
+ * @returns {void}
+ */
+function visitCalls(node: any, method: string, visit: (call: any) => void): void {
+  if (!node || typeof node !== 'object') {
+    return;
+  }
+
+  if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && node.callee.property?.name === method) {
+    visit(node);
+  }
+
+  for (const [key, child] of Object.entries(node)) {
+    if (!POSITION_KEYS.has(key)) {
+      visitCalls(child, method, visit);
+    }
+  }
+}
+
+/**
+ * Whether a statement is the default export of the templates, `{ fetch:
+ * app.fetch.bind(app) }`. A handler with code of its own is the user's.
+ *
+ * @param {any} statement - An `export default` statement
+ * @returns {boolean} True when replacing it loses nothing
+ */
+function isFetchExport(statement: any): boolean {
+  const declaration = statement?.declaration;
+  const property =
+    declaration?.type === 'ObjectExpression' && declaration.properties.length === 1 ? declaration.properties[0] : null;
+
+  if ((property?.key?.name ?? property?.key?.value) !== 'fetch') {
+    return false;
+  }
+
+  let handler = property.value;
+
+  while (handler?.type === 'TSAsExpression' || handler?.type === 'TSSatisfiesExpression') {
+    handler = handler.expression;
+  }
+
+  const app = handler?.arguments?.[0]?.name;
+
+  return (
+    app !== undefined &&
+    handler.arguments.length === 1 &&
+    handler.callee?.property?.name === 'bind' &&
+    handler.callee.object?.property?.name === 'fetch' &&
+    handler.callee.object.object?.name === app
+  );
 }
 
 /**

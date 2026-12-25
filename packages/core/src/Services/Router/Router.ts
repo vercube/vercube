@@ -1,6 +1,7 @@
 import { Inject } from '@vercube/di';
 import { addRoute, createRouter, findRoute } from 'rou3';
 import { compileRouter } from 'rou3/compiler';
+import { CoreErrors } from '../../Errors/Catalog';
 import { RouterAfterInitHook } from '../../Hooks/Router/RouterAfterInitHook';
 import { RouterBeforeInitHook } from '../../Hooks/Router/RouterBeforeInitHook';
 import { HooksService } from '../Hooks/HooksService';
@@ -101,6 +102,15 @@ export class Router {
   private fRevision: number = 0;
 
   /**
+   * The HTTP methods at least one route is registered for, sorted, and the
+   * route revision they were collected at.
+   * @private
+   */
+  private fMethods: string[] | undefined;
+
+  private fMethodsRevision = -1;
+
+  /**
    * Static GET paths only one owner may register, such as the health probes,
    * with the test that tells the owner's handlers apart.
    * @private
@@ -130,7 +140,7 @@ export class Router {
    */
   public addRoute(route: RouterTypes.Route): void {
     if (!this.fRouterContext) {
-      throw new Error('Router not initialized. Please call init() before adding routes.');
+      throw CoreErrors.ROUTER_NOT_INITIALIZED();
     }
 
     const method = route.method.toUpperCase();
@@ -143,7 +153,7 @@ export class Router {
       if (reserved && !reserved.owns(route.handler)) {
         const handler = `${route.handler.controller ?? 'Controller'}.${route.handler.propertyName}`;
 
-        throw new Error(`${method} ${route.path} (${handler}) collides with ${reserved.owner}. ${reserved.hint}`);
+        throw CoreErrors.ROUTE_COLLISION({ method, path: route.path, handler, owner: reserved.owner, hint: reserved.hint });
       }
     }
 
@@ -201,7 +211,7 @@ export class Router {
     );
 
     if (taken) {
-      throw new Error(`${taken.method} ${taken.path} collides with ${owner}. ${hint}`);
+      throw CoreErrors.ROUTE_COLLISION({ method: taken.method, path: taken.path, owner, hint });
     }
 
     this.fReserved.set(key, { owner, hint, owns });
@@ -269,9 +279,15 @@ export class Router {
    * @returns {string[]} The methods, empty when the path is not routed at all
    */
   public allowedMethods(pathname: string): string[] {
-    const methods = new Set(this.fRoutes.map((route) => route.method.toUpperCase()));
+    // The methods in use only change with the route table, and a miss asks for
+    // them every time: walking every route per unmatched request made a 404
+    // cost more the larger the application was.
+    if (this.fMethods === undefined || this.fMethodsRevision !== this.fRevision) {
+      this.fMethods = [...new Set(this.fRoutes.map((route) => route.method.toUpperCase()))].toSorted();
+      this.fMethodsRevision = this.fRevision;
+    }
 
-    return [...methods].filter((method) => this.match(method, pathname) !== undefined).toSorted();
+    return this.fMethods.filter((method) => this.match(method, pathname) !== undefined);
   }
 
   /**
@@ -356,21 +372,24 @@ export class Router {
 }
 
 /**
- * Tells whether a route path contains no parameter or wildcard segments.
+ * Tells whether a route path is plain text: no parameter (`:id`), wildcard
+ * (`*`), expression (`(\d+)`), group (`{/page}?`) or escaped character. In
+ * all of those the text of the path is not the text of a request.
  *
  * @param {string} path - The registered route path.
  * @returns {boolean} True when the path can be matched by exact comparison.
  */
 function isStaticPath(path: string): boolean {
-  return !path.includes(':') && !path.includes('*');
+  return !/[:*({\\]/.test(path);
 }
 
 /**
  * Throws when a handler reads a `@Param` the route path does not declare, so a
  * typo fails at boot instead of resolving to `undefined` on every request.
  *
- * Named parameters are `:name` and `**:name`. An unnamed `*` is exposed as
- * `0`, `1`, ... and an unnamed `**` additionally as `_`.
+ * Named parameters are `:name` and `**:name`. An unnamed `*` or expression
+ * such as `(\d+)` is exposed as `0`, `1`, ... and an unnamed `**` additionally
+ * as `_`.
  *
  * @param {RouterTypes.Route} route - The route being registered
  * @returns {void}
@@ -383,19 +402,22 @@ function assertParamsInPath(route: RouterTypes.Route): void {
     return;
   }
 
-  const names = new Set([...route.path.matchAll(/:(\w+)/g)].map((match) => match[1]));
-  const unnamedWildcard = /\*(?!\*?:)/.test(route.path);
+  // an escaped character is text, not syntax
+  const path = route.path.replaceAll(/\\./g, '');
+  const names = new Set([...path.matchAll(/:(\w+)/g)].map((match) => match[1]));
+  // a wildcard without a name, or an expression that does not belong to one
+  const unnamed = /\*(?!\*?:)|(?<!:\w+)\(/.test(path);
 
   for (const arg of args) {
     const name = arg.type === 'param' ? arg.data?.name : undefined;
 
-    if (name === undefined || names.has(name) || (unnamedWildcard && /^(\d+|_)$/.test(name))) {
+    if (name === undefined || names.has(name) || (unnamed && /^(\d+|_)$/.test(name))) {
       continue;
     }
 
     const handler = `${route.handler.controller ?? 'Controller'}.${route.handler.propertyName}`;
 
-    throw new Error(`@Param('${name}') on ${handler} is not a parameter of the route path ${route.path}`);
+    throw CoreErrors.PARAM_NOT_IN_PATH({ name, handler, path: route.path });
   }
 }
 

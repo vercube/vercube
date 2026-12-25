@@ -4,16 +4,19 @@ import {
   GlobalMiddlewareRegistry,
   isAuthMiddleware,
   MetadataResolver,
+  resolveSlots,
   Router,
   skipsGlobalMiddlewares,
 } from '@vercube/core';
 import { InjectOptional } from '@vercube/di';
 import { Logger } from '@vercube/logger';
 import { $SchemaPluginOptions } from '../Symbols/SchemaSymbols';
-import { createRouteConfig } from '../Utils/RouteConfig';
+import { pathShape } from '../Utils/OpenApiPath';
+import { createRouteConfigs } from '../Utils/RouteConfig';
 import type { RouteContext, SecurityRequirement } from '../Resolvers/SchemaDefaultsResolver';
 import type { SchemaPluginOptions } from '../Types/SchemaPluginOptions';
 import type { SchemaRouteOptions } from '../Utils/RouteConfig';
+import type { RouteConfig } from '@asteasolutions/zod-to-openapi';
 import type { MetadataTypes } from '@vercube/core';
 
 /**
@@ -132,8 +135,7 @@ export class SchemaRegistry {
     // the components alone, so a route can be generated in isolation against them
     const componentDefinitions = [...registry.definitions];
 
-    // operations already documented, so a second controller on the same path and method is reported
-    const operations = new Map<string, string>();
+    const routes: { route: RouteConfig; name: string; warn: (message: string) => void; shorter: boolean }[] = [];
 
     const security = this.securityRequirement();
     const globalSecurity = (document?.security?.length ?? 0) > 0;
@@ -145,8 +147,6 @@ export class SchemaRegistry {
         const name = `${prototype.constructor?.name ?? 'Controller'}.${propertyName}`;
         const warn = (message: string): void => this.gLogger?.warn('SchemaRegistry', `${name}: ${message}`);
 
-        // One broken route must not take the whole document down with it, so
-        // every route is generated on its own first and skipped if that fails.
         try {
           const controller = (prototype as { constructor?: Function }).constructor;
           const controllerPath = controller ? this.gMetadataResolver?.getControllerPath(controller) : undefined;
@@ -157,30 +157,51 @@ export class SchemaRegistry {
             secured,
             security,
             globalSecurity,
-            errors: getRouteErrors(prototype, propertyName, { args: metadata?.__methods?.[propertyName]?.args ?? [], secured }),
+            errors: getRouteErrors(prototype, propertyName, {
+              args: metadata?.__methods?.[propertyName]?.args ?? [],
+              secured,
+              middlewares: this.routeMiddlewares(prototype, propertyName).map((entry) => entry.middleware),
+            }),
           };
-          const route = createRouteConfig(metadata?.__methods?.[propertyName], options, warn, controllerPath, context);
+          const configs = createRouteConfigs(metadata?.__methods?.[propertyName], options, warn, controllerPath, context);
 
-          if (!route) {
-            continue;
-          }
-
-          const operation = `${route.method.toUpperCase()} ${route.path}`;
-          const documented = operations.get(operation);
-
-          if (documented) {
-            warn(`${operation} is already documented by ${documented}, the route is left out of the schema`);
-            continue;
-          }
-
-          new OpenApiGeneratorV3([...componentDefinitions, { type: 'route', route }]).generateDocument(config);
-          registry.registerPath(route);
-
-          // only once it is in the document, so a route that failed does not block another one
-          operations.set(operation, name);
+          routes.push(...configs.map((route, index) => ({ route, name, warn, shorter: index > 0 })));
         } catch (error) {
-          warn(`the route is left out of the schema, ${error instanceof Error ? error.message : String(error)}`);
+          leftOut(warn, error);
         }
+      }
+    }
+
+    const shapeOf = (route: RouteConfig): string => `${route.method} ${pathShape(route.path)}`;
+    const own = new Set(routes.filter(({ shorter }) => !shorter).map(({ route }) => shapeOf(route)));
+
+    // operations already documented, so a second controller on the same path and method is reported
+    const operations = new Map<string, string>();
+
+    for (const { route, name, warn, shorter } of routes) {
+      // `/pages/:id?` answers `/pages` only when no route is registered there
+      if (shorter && own.has(shapeOf(route))) {
+        continue;
+      }
+
+      const operation = `${route.method.toUpperCase()} ${route.path}`;
+      const documented = operations.get(operation);
+
+      if (documented) {
+        warn(`${operation} is already documented by ${documented}, the route is left out of the schema`);
+        continue;
+      }
+
+      // One broken route must not take the whole document down with it, so
+      // every route is generated on its own first and skipped if that fails.
+      try {
+        new OpenApiGeneratorV3([...componentDefinitions, { type: 'route', route }]).generateDocument(config);
+        registry.registerPath(route);
+
+        // only once it is in the document, so a route that failed does not block another one
+        operations.set(operation, name);
+      } catch (error) {
+        leftOut(warn, error);
       }
     }
 
@@ -247,6 +268,25 @@ export class SchemaRegistry {
   }
 
   /**
+   * The middleware entries that run on a route, the way the request handler
+   * resolves them: app-wide, the controller's and the method's, slots resolved.
+   *
+   * @param prototype - Prototype of the controller
+   * @param propertyName - Name of the handler method
+   * @returns The entries
+   */
+  private routeMiddlewares(prototype: object, propertyName: string): MetadataTypes.Middleware[] {
+    const global = skipsGlobalMiddlewares(prototype) ? [] : (this.gGlobalMiddlewares?.middlewares ?? []);
+    // the resolver's order, controller then method, is the one the request handler resolves slots in
+    const own = (this.gMetadataResolver ?? new MetadataResolver()).resolveMiddlewares(
+      prototype as MetadataTypes.Metadata,
+      propertyName,
+    );
+
+    return resolveSlots([...global, ...own]);
+  }
+
+  /**
    * Whether an authentication middleware guards the route: one marked as such
    * on the controller, the method, or registered for the whole application.
    *
@@ -255,16 +295,18 @@ export class SchemaRegistry {
    * @returns True when the route requires authentication
    */
   private isSecured(prototype: object, propertyName: string): boolean {
-    const isAuth = (entry: MetadataTypes.Middleware): boolean => isAuthMiddleware(entry.middleware);
-
-    const own = (prototype as { __metadata?: MetadataTypes.Ctx }).__metadata?.__middlewares ?? [];
-
-    if (own.some((entry) => (entry.target === '__global__' || entry.target === propertyName) && isAuth(entry))) {
-      return true;
-    }
-
-    return !skipsGlobalMiddlewares(prototype) && (this.gGlobalMiddlewares?.middlewares ?? []).some(isAuth);
+    return this.routeMiddlewares(prototype, propertyName).some((entry) => isAuthMiddleware(entry.middleware));
   }
+}
+
+/**
+ * Reports a route that could not be documented.
+ *
+ * @param warn - Reports a message about the route
+ * @param error - What went wrong
+ */
+function leftOut(warn: (message: string) => void, error: unknown): void {
+  warn(`the route is left out of the schema, ${error instanceof Error ? error.message : String(error)}`);
 }
 
 /**

@@ -50,6 +50,8 @@ const fake = vi.hoisted(() => {
       return 1;
     });
 
+    public get = vi.fn(async (key: string) => this.data.get(key) ?? null);
+
     public hgetall = vi.fn(async (key: string) => ({ ...this.hashes.get(key) }));
 
     public multi = vi.fn(() => {
@@ -166,6 +168,17 @@ describe('RedisStore', () => {
     expect(await store.claim('occ:report:1', 'pod-a', 1500.2)).toBe(true);
     expect(await store.claim('occ:report:1', 'pod-b', 1500)).toBe(false);
     expect(state.clients[0].set).toHaveBeenCalledWith('myapp:occ:report:1', 'pod-a', 'PX', 1501, 'NX');
+  });
+
+  it('reads the holder of a claim', async () => {
+    const store = new RedisStore();
+
+    await store.initialize({ prefix: 'myapp' });
+    await store.claim('active:report', 'pod-a', 1000);
+
+    expect(await store.holder('active:report')).toBe('pod-a');
+    expect(await store.holder('active:other')).toBeNull();
+    expect(state.clients[0].get).toHaveBeenCalledWith('myapp:active:report');
   });
 
   it('extends and releases through owner-checking scripts', async () => {

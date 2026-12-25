@@ -1,6 +1,6 @@
 import { metrics, trace } from '@opentelemetry/api';
 import { PeriodicExportingMetricReader, InMemoryMetricExporter, AggregationTemporality } from '@opentelemetry/sdk-metrics';
-import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   addMetricReader,
@@ -9,6 +9,7 @@ import {
   ensureMeterProvider,
   ensureTracerProvider,
   resetTelemetryProviders,
+  SimpleSpanProcessor,
   startNodeTelemetry,
 } from '../src/Sdk';
 

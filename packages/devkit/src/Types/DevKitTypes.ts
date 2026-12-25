@@ -49,7 +49,7 @@ export namespace DevKitTypes {
     routes?: IntrospectionTypes.RouteDescription[];
     /** The discovery section that goes with `routes`. */
     discovery?: IntrospectionTypes.DiscoveryDescription | null;
-    /** Write the file even when the project does not depend on `@vercube/client`. */
+    /** Write the file even when the project does not list `@vercube/client`; only `build.typegen: false` stops it. */
     force?: boolean;
   }
 

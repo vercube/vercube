@@ -1,7 +1,5 @@
-import { BaseDecorator, createDecorator, Inject } from '@vercube/di';
-import { ValidationMiddleware } from '../../Middleware/ValidationMiddleware';
-import { MetadataResolver } from '../../Services/Metadata/MetadataResolver';
-import { addMetadataMiddleware, initializeMetadata, initializeMetadataMethod, setMetadataArg } from '../../Utils/Utils';
+import { BaseDecorator, createDecorator } from '@vercube/di';
+import { initializeMetadata, initializeMetadataMethod, setMetadataArg } from '../../Utils/Utils';
 import type { MetadataTypes } from '../../Types/MetadataTypes';
 import type { ValidationTypes } from '../../Types/ValidationTypes';
 
@@ -21,9 +19,6 @@ interface ParamDecoratorOptions {
  * @extends {BaseDecorator<ParamDecoratorOptions>}
  */
 class ParamDecorator extends BaseDecorator<ParamDecoratorOptions, MetadataTypes.Metadata> {
-  @Inject(MetadataResolver)
-  private gMetadataResolver!: MetadataResolver;
-
   /**
    * Called when the decorator is created.
    *
@@ -31,7 +26,7 @@ class ParamDecorator extends BaseDecorator<ParamDecoratorOptions, MetadataTypes.
    * and then adds the parameter information to the metadata.
    */
   public override created(): void {
-    const meta = initializeMetadata(this.prototype);
+    initializeMetadata(this.prototype);
     const method = initializeMetadataMethod(this.prototype, this.propertyName);
 
     // add parameter to metadata
@@ -44,20 +39,6 @@ class ParamDecorator extends BaseDecorator<ParamDecoratorOptions, MetadataTypes.
       validate: this.options.validationSchema ? true : false,
       validationSchema: this.options.validationSchema,
     });
-
-    // the validation middleware only has work to do when a schema was given
-    if (this.options.validationSchema) {
-      addMetadataMiddleware(
-        meta,
-        {
-          target: this.propertyName,
-          priority: -1,
-          args: {},
-          middleware: ValidationMiddleware,
-        },
-        'first',
-      );
-    }
   }
 }
 

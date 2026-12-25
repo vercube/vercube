@@ -1,4 +1,5 @@
 import { VercubeClientError } from './Errors/VercubeClientError';
+import { fillPath } from './Path';
 import { parseSse } from './Sse';
 import type { AnyRoute, Client, ClientOptions, Method } from './Types/ClientTypes';
 
@@ -10,9 +11,6 @@ interface Init extends Omit<RequestInit, 'body' | 'method' | 'headers'> {
   body?: unknown;
   form?: unknown;
 }
-
-/** `:name` and `**:name` segments of a route template. */
-const SEGMENT = /(\*\*)?:(\w+)/g;
 
 /** Method shortcuts, by property name. */
 const METHODS: Method[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
@@ -190,40 +188,6 @@ function joinUrl(base: string, path: string, query: string): string {
   const fragment = hash === -1 ? '' : joined.slice(hash);
 
   return (url.includes('?') ? `${url}&${query.slice(1)}` : url + query) + fragment;
-}
-
-/**
- * Fills the `:segments` of a route template. A `**:name` wildcard keeps the
- * slashes of its value.
- *
- * @param path - The route template
- * @param params - Values by segment name
- * @returns The path
- */
-function fillPath(path: string, params: Record<string, unknown> = {}): string {
-  // only the path has segments: `?at=12:30` is a query, not a parameter
-  const end = path.search(/[?#]/);
-  const template = end === -1 ? path : path.slice(0, end);
-  const rest = end === -1 ? '' : path.slice(end);
-
-  return (
-    template.replace(SEGMENT, (_, wildcard: string | undefined, name: string) => {
-      const value = params[name];
-
-      if (value === undefined || value === null) {
-        throw new TypeError(`Missing path parameter "${name}" for ${path}`);
-      }
-
-      const segments = wildcard ? String(value).split('/') : [String(value)];
-
-      // the URL parser resolves these, so `../admin` would reach another route
-      if (segments.some((segment) => segment === '.' || segment === '..')) {
-        throw new TypeError(`Path parameter "${name}" cannot be "." or ".." in ${path}`);
-      }
-
-      return segments.map(encodeURIComponent).join('/');
-    }) + rest
-  );
 }
 
 /**

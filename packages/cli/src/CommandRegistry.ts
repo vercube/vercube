@@ -23,6 +23,14 @@ export class CommandRegistry {
   }
 
   /**
+   * @param name - name of a command
+   * @returns whether a command by that name is registered
+   */
+  public has(name: string): boolean {
+    return this.fCommands.has(name);
+  }
+
+  /**
    * Converts a single command class into a citty `CommandDef`.
    * Recursively processes subcommands defined in `@Command({ subCommands })`.
    *
