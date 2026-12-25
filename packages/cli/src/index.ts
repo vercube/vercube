@@ -12,6 +12,7 @@ import { FetchCommand } from './Commands/Fetch';
 import { InitCommand } from './Commands/Init';
 import { InspectCommand } from './Commands/Inspect';
 import { TypegenCommand } from './Commands/Typegen';
+import { logger } from './Scaffold/Prompter';
 
 const container = createCliContainer();
 const registry = container.resolve(CommandRegistry);
@@ -25,10 +26,20 @@ registry.register(FetchCommand);
 registry.register(InspectCommand);
 registry.register(TypegenCommand);
 
+const [requested] = process.argv.slice(2);
+const isBuiltIn = requested !== undefined && registry.has(requested);
+
 // Load and register user-defined commands from vercube.config.ts (via jiti, zero build)
-const userCommands = await loadUserCommands(process.cwd());
-for (const UserCommand of userCommands) {
+const { commands, error } = await loadUserCommands(process.cwd());
+for (const UserCommand of commands) {
   registry.register(UserCommand as new () => BaseCommand);
+}
+
+// otherwise the command is only "unknown", and the reason is nowhere
+if (error && !isBuiltIn) {
+  logger.warn(
+    `vercube.config.ts could not be loaded, so its commands are missing: ${error instanceof Error ? error.message : String(error)}`,
+  );
 }
 
 const main = defineCommand({
