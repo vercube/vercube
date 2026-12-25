@@ -7,6 +7,7 @@ import {
   getClassNode,
   hasDecorator,
   normalizePath,
+  parseRouteParams,
 } from '../src/Ast';
 
 describe('normalizePath', () => {
@@ -21,6 +22,37 @@ describe('extractParams', () => {
   it('extracts named route parameters', () => {
     expect(extractParams('/users/:id/posts/:postId')).toEqual(['id', 'postId']);
     expect(extractParams('/health')).toEqual([]);
+  });
+
+  it('leaves the expression and the modifier out of a name', () => {
+    expect(extractParams(String.raw`/n/:id(\d+)/:page?/:path+`)).toEqual(['id', 'page', 'path']);
+    expect(extractParams('/files/:name.:ext')).toEqual(['name', 'ext']);
+    expect(extractParams(String.raw`/lit/\:id/(\d+)/*`)).toEqual([]);
+  });
+});
+
+describe('parseRouteParams', () => {
+  /** The names, an optional one with a `?`. */
+  const read = (route: string) => parseRouteParams(route).map(({ name, optional }) => (optional ? `${name}?` : name));
+
+  it.each([
+    ['/users/:id/posts/:postId', ['id', 'postId']],
+    [String.raw`/n/:id(\d+)`, ['id']],
+    [String.raw`/n/:id(\d+)?/x`, ['id?']],
+    ['/n/:id(a(?:b|c)*)/:next', ['id', 'next']],
+    ['/p/:path+', ['path']],
+    ['/p/:path*', ['path?']],
+    ['/p/**:path', ['path']],
+    ['/w/*', ['0?']],
+    ['/w/*.png', ['0']],
+    ['/w/**', ['0?']],
+    ['/**/x', ['0?']],
+    [String.raw`/w/(\d+)/(a|b)`, ['0', '1']],
+    ['/users{/:id}?/posts', ['id?']],
+    ['/users{/:id}/posts/:post', ['id', 'post']],
+    [String.raw`/lit/\:id/\*`, []],
+  ])('reads %s', (route, params) => {
+    expect(read(route)).toEqual(params);
   });
 });
 

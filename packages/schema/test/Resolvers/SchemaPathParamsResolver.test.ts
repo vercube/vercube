@@ -6,11 +6,7 @@ import type { RouteConfig } from '@asteasolutions/zod-to-openapi';
 import type { DeepPartial, MetadataTypes } from '@vercube/core';
 
 const meta = (args: Partial<MetadataTypes.Arg>[] = []) => ({ args }) as MetadataTypes.Method;
-const pathOf = (params: string[], optional: string[] = [], patterns: Record<string, string> = {}) => ({
-  params,
-  optional,
-  patterns,
-});
+const pathOf = (params: string[], patterns: Record<string, string> = {}, absent: string[] = []) => ({ params, absent, patterns });
 
 describe('SchemaPathParamsResolver', () => {
   it('should do nothing when there are no params', () => {
@@ -65,9 +61,18 @@ describe('SchemaPathParamsResolver', () => {
     expect(schema.request?.params).toBe(explicit);
   });
 
-  it('should mark an optional param and carry its pattern', () => {
+  it('should drop an explicit param from a path that goes without it', () => {
+    const explicit = z.object({ id: z.string().uuid(), lang: z.string() });
+    const schema: DeepPartial<RouteConfig> = { request: { params: explicit as any } };
+    SchemaPathParamsResolver(pathOf(['lang'], {}, ['id']), meta(), schema);
+
+    expect(Object.keys((schema.request!.params as unknown as z.ZodObject).shape)).toEqual(['lang']);
+    expect(Object.keys(explicit.shape)).toEqual(['id', 'lang']);
+  });
+
+  it('should require every param and carry its pattern', () => {
     const schema: DeepPartial<RouteConfig> = {};
-    SchemaPathParamsResolver(pathOf(['id', 'slug'], ['slug'], { id: String.raw`\d+` }), meta(), schema);
+    SchemaPathParamsResolver(pathOf(['id', 'slug'], { id: String.raw`\d+` }), meta(), schema);
 
     const registry = new OpenAPIRegistry();
     registry.registerPath({ method: 'get', path: '/a/{id}/{slug}', request: schema.request as any, responses: {} });
@@ -78,7 +83,7 @@ describe('SchemaPathParamsResolver', () => {
 
     expect(document.paths['/a/{id}/{slug}'].get?.parameters).toEqual([
       expect.objectContaining({ name: 'id', required: true, schema: expect.objectContaining({ pattern: String.raw`\d+` }) }),
-      expect.objectContaining({ name: 'slug', required: false }),
+      expect.objectContaining({ name: 'slug', required: true }),
     ]);
   });
 });
