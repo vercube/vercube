@@ -1,5 +1,6 @@
 import { defu } from 'defu';
 import { applyVercubePluginHooks } from '../Plugins/VercubePlugin';
+import { configTransformOptions } from './ConfigTransform';
 import { defaultConfig } from './DefaultConfig';
 import type { ConfigTypes } from '../Types/ConfigTypes';
 import type { VercubePluginEnv } from '../Types/Plugin';
@@ -104,6 +105,7 @@ export async function loadVercubeConfig(
     // without the mode, which `.env` may still decide: undefined is left out of the merge
     defaults: { ...defaults, dev: undefined, production: undefined },
     cwd,
+    jitiOptions: configTransformOptions(cwd) as never,
     ...(options?.import ? { import: options.import } : {}),
   });
 
