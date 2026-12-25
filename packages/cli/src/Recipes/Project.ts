@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
-import { parseYAML, stringifyYAML } from 'confbox/yaml';
 import { builders, generateCode, parseModule } from 'magicast';
 import { getDefaultExportOptions } from 'magicast/helpers';
 import { dirname, isAbsolute, join, relative } from 'pathe';
 import { CliErrors } from '../Errors/Catalog';
 import { CORE, listedRange, UMBRELLA } from './Manifest';
+import { addToYamlMap, toYamlLine } from './Yaml';
 import type { RecipeTypes } from './RecipeTypes';
 
 /** A module parsed by magicast. */
@@ -18,6 +18,9 @@ const CONTAINER_FILE = 'src/boot/Container.ts';
 
 /** The entry the starter templates build and run. */
 const ENTRY_FILE = 'src/index.ts';
+
+/** What Compose calls its file, in the order it looks for one. */
+const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'];
 
 /** A name a statement needs imported: the module, whether it is its default export, whether it is a type. */
 export type ImportSpec = string | { from: string; default?: boolean; type?: boolean };
@@ -312,29 +315,27 @@ export class Project {
   }
 
   /**
-   * Adds a service to `docker-compose.yml` at the project root, unless one by
-   * that name exists.
+   * Adds a service to the compose file at the project root, unless one by that
+   * name exists. A project without a compose file gets a `docker-compose.yml`.
+   * A file that cannot be edited safely is left alone, and a note says what to
+   * add to it.
    *
    * @param {string} name - Service name, such as `redis`
    * @param {RecipeTypes.ComposeService} service - The service definition
    * @returns {void}
    */
   public addComposeService(name: string, service: RecipeTypes.ComposeService): void {
-    const path = join(this.root, 'docker-compose.yml');
-    const compose = (existsSync(path) ? parseYAML(readFileSync(path, 'utf8')) : null) as {
-      services?: Record<string, unknown>;
-    } | null;
-    const document = compose ?? {};
+    const file = COMPOSE_FILES.find((candidate) => existsSync(join(this.root, candidate))) ?? 'docker-compose.yml';
+    const path = join(this.root, file);
+    const source = existsSync(path) ? readFileSync(path, 'utf8') : '';
+    const edited = addToYamlMap(source, 'services', { [name]: service });
 
-    if (document.services?.[name] !== undefined) {
-      return;
+    if (edited === null) {
+      this.note(`Add this service to ${file}, which could not be edited: ${toYamlLine({ [name]: service })}`);
+    } else if (edited !== source) {
+      this.write(path, edited);
+      this.fSummary.services.push(name);
     }
-
-    document.services = { ...document.services, [name]: service };
-    const yaml = stringifyYAML(document, { indent: 2 });
-
-    this.write(path, yaml.endsWith('\n') ? yaml : `${yaml}\n`);
-    this.fSummary.services.push(name);
   }
 
   /**

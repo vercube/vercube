@@ -1,5 +1,4 @@
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { parseYAML, stringifyYAML } from 'confbox/yaml';
 import { downloadTemplate } from 'giget';
 import { installDependencies } from 'nypm';
 import { join } from 'pathe';
@@ -7,6 +6,7 @@ import { x } from 'tinyexec';
 import { CliErrors } from '../Errors/Catalog';
 import { applyRecipes } from '../Recipes/Apply';
 import { listFiles, Project } from '../Recipes/Project';
+import { addToYamlMap, toYamlLine } from '../Recipes/Yaml';
 import { DEFAULT_DEPLOY } from './Plan';
 import { TEMPLATE_REGISTRY } from './Templates';
 import type { RecipeTypes } from '../Recipes/RecipeTypes';
@@ -94,7 +94,7 @@ export async function scaffoldProject(plan: InitPlan, options: ScaffoldOptions):
   const summary = await applyRecipes(project, selected, options.recipes, plan.answers);
 
   if (plan.packageManager === 'pnpm' && summary.builds.length > 0) {
-    approveBuilds(options.dir, summary.builds);
+    summary.notes.push(...approveBuilds(options.dir, summary.builds));
   }
 
   if (options.install !== false) {
@@ -127,18 +127,24 @@ export async function scaffoldProject(plan: InitPlan, options: ScaffoldOptions):
  *
  * @param {string} root - The project root
  * @param {string[]} packages - Package names
- * @returns {void}
+ * @returns {string[]} A note about what to add by hand when the file could not be edited, nothing otherwise
  */
-export function approveBuilds(root: string, packages: string[]): void {
+export function approveBuilds(root: string, packages: string[]): string[] {
   const path = join(root, 'pnpm-workspace.yaml');
-  const workspace = (existsSync(path) ? parseYAML(readFileSync(path, 'utf8')) : null) as {
-    allowBuilds?: Record<string, boolean>;
-  } | null;
-  const document = workspace ?? {};
-
+  const source = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  const approvals = Object.fromEntries(packages.map((name) => [name, true]));
   // an explicit denial stays: approving it here would run a script the project refused
-  document.allowBuilds = { ...Object.fromEntries(packages.map((name) => [name, true])), ...document.allowBuilds };
-  writeFileSync(path, ensureNewline(stringifyYAML(document, { indent: 2 })));
+  const edited = addToYamlMap(source, 'allowBuilds', approvals);
+
+  if (edited === null) {
+    return [`Add this to \`allowBuilds\` in pnpm-workspace.yaml, which could not be edited: ${toYamlLine(approvals)}`];
+  }
+
+  if (edited !== source) {
+    writeFileSync(path, edited);
+  }
+
+  return [];
 }
 
 /**
@@ -233,14 +239,4 @@ export function formatSummary(plan: InitPlan, summary: RecipeTypes.Summary, rela
   lines.push(`Next: ${relativeDir === '.' ? '' : `cd ${cd} && `}${dev}`);
 
   return lines;
-}
-
-/**
- * Ends text with a newline, which the YAML printer leaves off.
- *
- * @param {string} text - The text
- * @returns {string} The text ending in a newline
- */
-function ensureNewline(text: string): string {
-  return text.endsWith('\n') ? text : `${text}\n`;
 }
