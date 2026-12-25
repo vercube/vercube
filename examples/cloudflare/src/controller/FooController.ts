@@ -16,10 +16,10 @@ export default class FooController {
 
   /**
    * Handles GET requests to the / endpoint.
-   * @returns {Promise<{ message: string }>} A greeting taken from the `GREETING` variable of `wrangler.jsonc`.
+   * @returns {Promise<{ message: string }>} A greeting taken from the `GREETING` variable of `wrangler.jsonc`. `pnpm dev` runs on Node, where there are no bindings.
    */
   @Get('/')
   public async index(): Promise<{ message: string }> {
-    return { message: this.gCloudflare.env.GREETING };
+    return { message: this.gCloudflare.active ? this.gCloudflare.env.GREETING : 'Hello from Node!' };
   }
 }

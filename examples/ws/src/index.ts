@@ -1,12 +1,12 @@
 import { useContainer } from '@/boot/Container';
 import { setup } from '@/boot/Setup';
-import { createApp } from '@vercube/core';
+import { type App, createApp, type RequestHandler } from '@vercube/core';
 
-const app = await createApp({ setup });
+const app: App = await createApp({ setup });
 app.container.expand(useContainer);
 
 await app.listen();
 
 export default {
-  fetch: app.fetch.bind(app),
+  fetch: app.fetch.bind(app) as RequestHandler,
 };

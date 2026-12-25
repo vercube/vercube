@@ -11,7 +11,7 @@ A example showcasing how to use Vercube with AWS Lambda. This template demonstra
 ## <a name="getting-started">🚀 Quick Start</a>
 
 ```sh
-$ pnpm i
+$ pnpm install && pnpm -w build   # once: installs the monorepo and builds its packages
 $ pnpm start
 ```
 

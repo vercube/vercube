@@ -13,10 +13,12 @@ export default class FooController {
 
   /**
    * Handles GET requests to the / endpoint.
-   * @returns {Promise<{ message: string; country: string | null }>} A greeting, and the country Netlify located the visitor in.
+   * @returns {Promise<{ message: string; country: string | null }>} A greeting, and the country Netlify located the visitor in, null on Node (`pnpm dev`).
    */
   @Get('/')
   public async index(): Promise<{ message: string; country: string | null }> {
-    return { message: 'Hello, world!', country: this.gNetlify.context.geo?.country?.code ?? null };
+    const country = this.gNetlify.active ? this.gNetlify.context.geo?.country?.code : null;
+
+    return { message: 'Hello, world!', country: country ?? null };
   }
 }
