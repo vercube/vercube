@@ -18,6 +18,8 @@ export interface RouteArgs {
    * no handler argument reads; the client still has to fill it.
    */
   param?: Record<string, number | null>;
+  /** Names of the path parameters the route matches without: `'id'` for `:id?`. */
+  optional?: string;
   /** `@QueryParam(name)` arguments by name. */
   query?: Record<string, number>;
   /** The `@QueryParams()` argument. */
@@ -230,11 +232,20 @@ type FormObject<T> =
   | FormData
   | (IsAny<T> extends true ? Record<string, unknown> : T extends object ? { [K in keyof T]: FormInput<T[K]> } : never);
 
+/** The client-side type of the path parameter an argument reads, or of one that none does. */
+type ParamAt<P extends readonly unknown[], I> = ParamInput<I extends number ? ArgAt<P, I> : string>;
+
 /** Path parameters every route has, even when no argument reads them. */
 type ParamsOf<P extends readonly unknown[], A extends RouteArgs> = A extends {
   param: infer M extends Record<string, number | null>;
 }
-  ? { [K in keyof M]: ParamInput<M[K] extends number ? ArgAt<P, M[K]> : string> }
+  ? A extends { optional: infer O extends string }
+    ? Simplify<
+        { [K in keyof M as K extends O ? never : K]: ParamAt<P, M[K]> } & {
+          [K in keyof M as K extends O ? K : never]?: ParamAt<P, M[K]>;
+        }
+      >
+    : { [K in keyof M]: ParamAt<P, M[K]> }
   : Empty;
 
 /** Query fields from `@QueryParam` and `@QueryParams`. */

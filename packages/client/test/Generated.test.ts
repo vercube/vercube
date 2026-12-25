@@ -6,7 +6,14 @@ import { join } from 'node:path';
 import { createApp, IntrospectionRegistry, MetadataResolver } from '@vercube/core';
 import { findControllers, generateRouteTypes } from '@vercube/scan';
 import { describe, expect, it } from 'vitest';
-import { AccountController, EventsController, GuardMiddleware, MovedController, UserController } from './fixtures/Controllers';
+import {
+  AccountController,
+  EventsController,
+  GuardMiddleware,
+  MovedController,
+  TemplatesController,
+  UserController,
+} from './fixtures/Controllers';
 import type { IntrospectionTypes } from '@vercube/core';
 
 const fixtures = join(import.meta.dirname, 'fixtures');
@@ -23,6 +30,7 @@ describe('generated route map', () => {
         app.container.bind(EventsController);
         app.container.bind(MovedController);
         app.container.bind(AccountController);
+        app.container.bind(TemplatesController);
         app.container.bind(GuardMiddleware);
       },
     });

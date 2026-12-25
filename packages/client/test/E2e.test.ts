@@ -2,8 +2,15 @@
 import { createApp } from '@vercube/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createClient, VercubeClientError } from '../src';
-import { AccountController, EventsController, GuardMiddleware, UserController } from './fixtures/Controllers';
+import {
+  AccountController,
+  EventsController,
+  GuardMiddleware,
+  TemplatesController,
+  UserController,
+} from './fixtures/Controllers';
 import type { TestRoutes } from './fixtures/Controllers';
+import type { VercubeRoutes } from './fixtures/routes';
 import type { App } from '@vercube/core';
 
 let app: App;
@@ -17,6 +24,7 @@ beforeAll(async () => {
       app.container.bind(UserController);
       app.container.bind(EventsController);
       app.container.bind(AccountController);
+      app.container.bind(TemplatesController);
       app.container.bind(GuardMiddleware);
     },
   });
@@ -55,6 +63,21 @@ describe('against a Vercube app', () => {
     ).toEqual({ id: '1', size: 4, caption: 'me' });
 
     expect(await api.post('/users/raw', { body: new Blob(['raw text']) })).toBe('raw text');
+  });
+
+  it('calls routes with expressions, modifiers and wildcards through the generated map', async () => {
+    const generated = createClient<VercubeRoutes>({ baseURL: 'http://test', fetch: (request) => app.fetch(request) });
+
+    expect(await generated.get('/templates/number/:id([0-9]+)', { params: { id: 7 } })).toEqual({ id: '7' });
+    expect(await generated.get('/templates/optional/:lang?/page/:id?', { params: { lang: 'pl', id: 7 } })).toEqual({
+      lang: 'pl',
+      id: '7',
+    });
+    expect(await generated.get('/templates/optional/:lang?/page/:id?', { params: { id: 7 } })).toEqual({ id: '7' });
+    expect(await generated.get('/templates/optional/:lang?/page/:id?')).toEqual({});
+    expect(await generated.get('/templates/some/:path+', { params: { path: 'a/b' } })).toEqual({ path: 'a/b' });
+    expect(await generated.get('/templates/any/*', { params: { 0: 'a/b' } })).toEqual({ path: 'a/b' });
+    expect(await generated.get('/templates/any/*')).toEqual({});
   });
 
   it('keeps slashes in a wildcard param', async () => {

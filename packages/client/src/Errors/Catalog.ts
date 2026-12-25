@@ -68,8 +68,8 @@ export const ClientErrors = {
   MISSING_PATH_PARAMETER: define(
     'MISSING_PATH_PARAMETER',
     ({ name, path }: { name: string; path: string }) => `Missing path parameter "${name}" for ${path}`,
-    'The route has a `:name` or `**:name` segment in its path, and the call gave no value for it, or gave `null` or `undefined`.',
-    "Pass every segment of the path in `params`, for example `api.get('/users/:id', { params: { id } })`, and check that the value is defined before the call.",
+    'The path of the route has a parameter, such as `:name` or `**:name`, and the call gave no value for it, or gave `null`, `undefined` or an empty string. Only an optional one (`:name?`, `:name*`) can be left out.',
+    "Pass every parameter of the path in `params`, for example `api.get('/users/:id', { params: { id } })`, and check that the value is defined before the call.",
   ),
   INVALID_PATH_PARAMETER: define(
     'INVALID_PATH_PARAMETER',

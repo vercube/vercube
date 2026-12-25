@@ -27,6 +27,24 @@ describe('types', () => {
     void api.get('/nope');
   });
 
+  it('optional path params', () => {
+    const generated = createClient<VercubeRoutes>();
+
+    void generated.get('/templates/optional/:lang?/page/:id?');
+    void generated.get('/templates/optional/:lang?/page/:id?', { params: { id: 1 } });
+    void generated.get('/templates/optional/:lang?/page/:id?', { params: { lang: 'pl', id: 1 } });
+    // @ts-expect-error `lang` is a literal union
+    void generated.get('/templates/optional/:lang?/page/:id?', { params: { lang: 'de' } });
+    // @ts-expect-error unknown param name
+    void generated.get('/templates/optional/:lang?/page/:id?', { params: { page: 1 } });
+
+    void generated.get('/templates/any/*');
+    void generated.get('/templates/any/*', { params: { 0: 'a/b' } });
+
+    // @ts-expect-error `:path+` takes at least one segment
+    void generated.get('/templates/some/:path+');
+  });
+
   it('query', () => {
     void api.get('/users', { query: { sort: 'asc' } });
     void api.get('/users', { query: { sort: 'desc', page: 2, tag: ['a', 'b'] } });
