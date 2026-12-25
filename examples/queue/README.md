@@ -11,7 +11,7 @@ It runs on the in-memory strategy, so **no broker is needed**. See `vercube.conf
 ## <a name="getting-started">🚀 Quick Start</a>
 
 ```sh
-$ pnpm i
+$ pnpm install && pnpm -w build   # once: installs the monorepo and builds its packages
 $ pnpm dev
 ```
 

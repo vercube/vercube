@@ -9,7 +9,7 @@ A minimal example showcasing the core features of Vercube. This template provide
 ## <a name="getting-started">🚀 Quick Start</a>
 
 ```sh
-$ pnpm i
+$ pnpm install && pnpm -w build   # once: installs the monorepo and builds its packages
 $ pnpm dev
 ```
 

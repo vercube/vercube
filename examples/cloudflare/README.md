@@ -8,4 +8,4 @@ pnpm preview   # the built Worker on workerd, at http://localhost:8787
 pnpm run deploy   # needs `wrangler login`
 ```
 
-`GET /api/foo` answers with the `GREETING` variable, `GET /hello.txt` is `public/hello.txt`.
+`GET /api/foo` answers with the `GREETING` variable (with a fixed greeting under `pnpm dev`, as Node has no bindings), `GET /hello.txt` is `public/hello.txt`.

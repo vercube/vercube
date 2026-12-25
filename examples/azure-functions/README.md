@@ -19,7 +19,7 @@ $ npm install -g azure-functions-core-tools@4
 Then start the app:
 
 ```sh
-$ pnpm i
+$ pnpm install && pnpm -w build   # once: installs the monorepo and builds its packages
 $ pnpm start
 ```
 

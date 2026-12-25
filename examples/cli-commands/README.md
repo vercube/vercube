@@ -18,7 +18,7 @@ This example demonstrates how to create custom CLI commands for a Vercube projec
 ## 🚀 Quick Start
 
 ```sh
-pnpm i
+pnpm install && pnpm -w build   # once: installs the monorepo and builds its packages
 ```
 
 ### Run a simple greeting

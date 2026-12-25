@@ -9,7 +9,7 @@ A Vercube application and a script that calls it through `@vercube/client`. Ever
 ## <a name="getting-started">🚀 Quick Start</a>
 
 ```sh
-$ pnpm i
+$ pnpm install && pnpm -w build   # once: installs the monorepo and builds its packages
 $ pnpm dev
 ```
 

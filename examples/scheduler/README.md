@@ -14,7 +14,7 @@ Two replicas of the same app, one Redis, and a job that runs once per occurrence
 ## <a name="getting-started">🚀 Quick Start</a>
 
 ```sh
-$ pnpm i
+$ pnpm install && pnpm -w build   # once: installs the monorepo and builds its packages
 $ pnpm build
 $ docker compose up
 ```

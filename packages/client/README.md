@@ -21,7 +21,7 @@
 ## ✨ Features
 
 - **Inferred, not generated** - the route map only points at your controllers; parameter and return types come from the compiler
-- **Tiny** - about 1.5 kB min+gzip, no dependencies, runs in browsers, workers, Node, Bun and Deno
+- **Tiny** - about 3.3 kB min+gzip, no dependencies, runs in browsers, workers, Node, Bun and Deno
 - **Every body** - JSON by default, multipart forms, `Blob` and stream bodies passed through
 - **Server-Sent Events** - `@Sse()` routes resolve to a typed async iterable that honours `AbortSignal`
 - **Errors that carry the response** - any non-2xx status throws a `VercubeClientError` with the parsed body

@@ -9,28 +9,32 @@ An ultra-efficient JavaScript server framework that runs anywhere - Node.js, Bun
 
 ## <a name="getting-started">🚀 Quick Start</a>
 
-| Example           | Source                                                                                             | Try                                                                         |
-| ----------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `hello-world`     | [examples/base](https://github.com/vercube/vercube/tree/main/examples/base/)                       | `npx giget gh:vercube/vercube/examples/base vercube-base`                   |
-| `custom-plugin`   | [examples/custom-plugin](https://github.com/vercube/vercube/tree/main/examples/custom-plugin/)     | `npx giget gh:vercube/vercube/examples/custom-plugin vercube-custom-plugin` |
-| `aws-lambda`      | [examples/aws-lambda](https://github.com/vercube/vercube/tree/main/examples/aws-lambda/)           | `npx giget gh:vercube/vercube/examples/aws-lambda vercube-aws`              |
-| `azure-functions` | [examples/azure-functions](https://github.com/vercube/vercube/tree/main/examples/azure-functions/) | `npx giget gh:vercube/vercube/examples/azure-functions vercube-azure`       |
-| `cloudflare`      | [examples/cloudflare](https://github.com/vercube/vercube/tree/main/examples/cloudflare/)           | `npx giget gh:vercube/vercube/examples/cloudflare vercube-cloudflare`       |
-| `netlify`         | [examples/netlify](https://github.com/vercube/vercube/tree/main/examples/netlify/)                 | `npx giget gh:vercube/vercube/examples/netlify vercube-netlify`             |
-| `websockets`      | [examples/ws](https://github.com/vercube/vercube/tree/main/examples/ws/)                           | `npx giget gh:vercube/vercube/examples/ws vercube-ws`                       |
-| `queue`           | [examples/queue](https://github.com/vercube/vercube/tree/main/examples/queue/)                     | `npx giget gh:vercube/vercube/examples/queue vercube-queue`                 |
-| `client`          | [examples/client](https://github.com/vercube/vercube/tree/main/examples/client/)                   | `npx giget gh:vercube/vercube/examples/client vercube-client`               |
-
-## <a name="running-locally">🛠️ Running Examples Locally</a>
-
-From the root directory, you can run any example using `pnpm --filter`:
+The examples are part of the monorepo: they use its packages, its dependency versions and its `tsconfig.json`. A copy of one directory cannot be installed, so clone the repository:
 
 ```bash
-# Development mode
+git clone --depth 1 https://github.com/vercube/vercube.git
+cd vercube
+pnpm install
+pnpm build
 pnpm --filter @examples/base dev
-pnpm --filter @examples/custom-plugin dev
-pnpm --filter @examples/ws dev
-pnpm --filter @examples/queue dev
-pnpm --filter @examples/client dev
-pnpm --filter @examples/aws-lambda dev
 ```
+
+For a project of your own, `pnpm create vercube` sets up the same things: the modules you pick, and a deploy target with `--deploy`.
+
+## <a name="examples">📚 Examples</a>
+
+| Example                               | What it shows                                                             | Run                                             |
+| ------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------- |
+| [base](./base/)                       | The smallest Vercube app, a good place to start.                          | `pnpm --filter @examples/base dev`              |
+| [custom-plugin](./custom-plugin/)     | A plugin in `vercube.config.ts` with `configure`, `setup` and `setupCLI`. | `pnpm --filter @examples/custom-plugin dev`     |
+| [cli-commands](./cli-commands/)       | CLI commands with arguments and access to the container.                  | `pnpm --filter @examples/cli-commands greet`    |
+| [client](./client/)                   | A server and a script that calls it with typed requests.                  | `pnpm --filter @examples/client dev`            |
+| [ws](./ws/)                           | WebSocket handlers.                                                       | `pnpm --filter @examples/ws dev`                |
+| [queue](./queue/)                     | Jobs published and consumed in the background.                            | `pnpm --filter @examples/queue dev`             |
+| [scheduler](./scheduler/)             | Scheduled jobs shared by two replicas.                                    | `pnpm --filter @examples/scheduler dev`         |
+| [vite](./vite/)                       | A Vue app and the API behind it on one Vite dev server.                   | `pnpm --filter @vercube/example-vite dev`       |
+| [nitro](./nitro/)                     | Vercube controllers in a Nitro app.                                       | `pnpm --filter @examples/nitro dev`             |
+| [aws-lambda](./aws-lambda/)           | Deployed as an AWS Lambda function.                                       | `pnpm --filter @examples/aws-lambda start`      |
+| [azure-functions](./azure-functions/) | Deployed as Azure Functions.                                              | `pnpm --filter @examples/azure-functions start` |
+| [cloudflare](./cloudflare/)           | Deployed as a Cloudflare Worker, reading a binding.                       | `pnpm --filter @examples/cloudflare dev`        |
+| [netlify](./netlify/)                 | Deployed as a Netlify Function, reading the request context.              | `pnpm --filter @examples/netlify dev`           |
